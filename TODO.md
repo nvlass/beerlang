@@ -16,6 +16,9 @@ Small / concrete:
   beeros now) —
   see "beeros requests" below. Item 16 (IRQ waits, idle wait) is done on
   the beerlang side; beeros implements its reactor.h
+- `get` on a non-collection throws (`(get 1 :b)`, so also
+  `(get-in {:a 1} [:a :b])`); Clojure returns nil / not-found. Decide
+  whether to follow Clojure
 - `::kw` isn't auto-resolved (reads as a keyword named `:kw`). Resolving
   at read time needs `load`, the file runner and `beerc` to read
   form-by-form instead of `reader_read_all` up front, or the file's
@@ -863,6 +866,24 @@ keys wait for a caller that needs them. `require` now needs `core.beer`
     `irq-wait!` (`beer.mem/irq-loop!`). beeros keeps a fallback until
     then: `irq-wait!` as yield-and-retry (a C check of the bit instead
     of a beerlang `take-used!` per round; still never idle).
+
+17. **DONE (2026-12-12) — Reader: `'` inside symbols; `get-in` with a default (2026-12-11,
+    small, from beeros's `beer.ui.core`).**
+    - **`'` as a symbol character.** `s'`, `w'`, `ev'` (Clojure's "the
+      next value of") are a read error: `is_symbol_char` in
+      `src/reader/reader.c` doesn't accept `'`, so `(defn f [s s'] ...)`
+      stops at "Unexpected closing delimiter". Clojure allows `'` in a
+      symbol after the first character (the quote reader macro only
+      applies at the start of a token). Add `'` to `is_symbol_char` but
+      not to `is_symbol_start`; check that `'foo` and `(quote x)` still
+      read the same and that `x'y` round-trips through `pr-str`.
+    - **`(get-in m ks not-found)`.** `get-in` in `lib/core.beer` is
+      `(reduce get m ks)`, one arity; the three-argument call is "wrong
+      number of arguments". Clojure returns not-found when a key on the
+      path is *missing*, not when the value is nil or false, so the
+      beeros workaround `(or (get-in m ks) d)` differs for stored
+      `false`/`nil`. A sentinel walk does it: `(get m k sentinel)` at
+      each step, not-found as soon as it's the sentinel.
 
 Not needed from beerlang after all (checked against beeros 2026-10-19):
 user-defined streams. beeros's terminal and beermacs's eval output use

@@ -68,7 +68,8 @@ static bool is_symbol_start(char ch) {
 /* Check if character can appear in a symbol */
 static bool is_symbol_char(char ch) {
     if (ch == '\0') return false;  /* Don't read past end of input */
-    return isalnum(ch) || strchr("*+!-_?$%&=<>./:", ch) != NULL;
+    /* ' only after the first character: a leading ' is the quote reader macro */
+    return isalnum(ch) || strchr("*+!-_?$%&=<>./:'", ch) != NULL;
 }
 
 /* ================================================================

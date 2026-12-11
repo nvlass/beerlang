@@ -512,8 +512,16 @@
         (sort (fn [a b] (cmp (keyfn a) (keyfn b))) coll)))))
 
 ; --- Nested collection access ---
-(defn get-in "The value in nested associative structures at the path of keys ks." [m ks]
-  (reduce get m ks))
+(defn get-in "The value in nested associative structures at the path of keys ks; not-found (default nil) when a key on the path is missing."
+  ([m ks] (reduce get m ks))
+  ([m ks not-found]
+    (loop [m m ks (seq ks)]
+      (if ks
+        (let* [v (get m (first ks) :beer.core/get-in-missing)]
+          (if (= v :beer.core/get-in-missing)
+            not-found
+            (recur v (seq (rest ks)))))
+        m))))
 
 (defn assoc-in "Sets the value at the path of keys ks in nested maps to v, creating maps where missing." [m ks v]
   (if (= (count ks) 1)
