@@ -68,14 +68,28 @@ OLD_LIBEXECDIR = $(PREFIX)/lib/beerlang
 SHAREDIR    = $(PREFIX)/share/beerlang
 
 # Targets
-.PHONY: all clean test test-embedder test-install dist bench repl repl-trace debug track-leaks asan install uninstall libbeerlang embed wasm wasm-docker help
+.PHONY: FORCE all clean test test-embedder test-install dist bench repl repl-trace debug track-leaks asan install uninstall libbeerlang embed wasm wasm-docker help
 
 all: $(BIN_DIR)/beerlang
+
+# Flags stamp: build/.flags holds the compiler, CFLAGS and LDFLAGS of the
+# last build and is rewritten only when they change, so switching CFFI=1,
+# STATIC=1, BEER_NET=0, ... rebuilds the objects instead of linking old ones
+FLAGS_STAMP = $(BUILD_DIR)/.flags
+
+$(FLAGS_STAMP): FORCE
+	@mkdir -p $(BUILD_DIR)
+	@echo '$(CC) $(CFLAGS) $(LDFLAGS)' | cmp -s - $@ || \
+		{ echo '$(CC) $(CFLAGS) $(LDFLAGS)' > $@; echo "Build flags changed: rebuilding"; }
+
+FORCE:
+
+$(OBJS) $(VENDOR_OBJS) $(BIN_DIR)/beerlang: $(FLAGS_STAMP)
 
 # Main executable
 $(BIN_DIR)/beerlang: $(OBJS) $(VENDOR_OBJS)
 	@mkdir -p $(BIN_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(filter-out $(FLAGS_STAMP),$^) $(LDFLAGS)
 	@echo "Built beerlang executable"
 
 # Object files

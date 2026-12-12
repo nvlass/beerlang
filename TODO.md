@@ -43,20 +43,19 @@ Packaging:
    `scripts/ci-build.sh plain|cffi|static [dist]`. Smoke tests cover
    `beer.ffi` when the binary has `cffi`. CI green on all six jobs
    (2026-12-12, public run 48955315510)
-4. [~] (2026-12-12) `.github/workflows/ci.yml` (push to main, PRs) and
+4. [x] (2026-12-12) `.github/workflows/ci.yml` (push to main, PRs) and
    `release.yml` (tag `v*`: tag must match `include/version.h`, notes from
    `docs/releases/<tag>.md`, five tarballs + `SHA256SUMS`). CI runs on every public push;
-   `release.yml` hasn't run yet (first `v*` tag). Tag the `public` release commit; tag
-   private `main` to match
+   v0.1.0 released 2026-12-12 (run 48999342520): tag `v0.1.0` on public `c51d6ad`,
+   lightweight `v0.1.0` on private `0f217dc` (`git push cmitsos main:refs/tags/vX`)
    - [x] (2026-12-12) `docs/releases/v0.1.0.md`
    - [x] (2026-12-12) `beer.ffi/find-library` passes file names through;
      `open-library` (used by `lib-handle` / `def-cfn`) falls back to the
      versioned soname from `ldconfig -p` on Linux (`libm.so` is a -dev
      symlink, and a linker script on x86_64). Smoke-tested in CI's Linux
      CFFI jobs
-   - [ ] Switching `CFFI`/`STATIC` doesn't rebuild objects (`make CFFI=1`
-     after a plain build links the old objects): `make clean` first, or
-     make the objects depend on a flags stamp
+   - [x] (2026-12-12) Flags stamp (`build/.flags`): switching `CFFI`/`STATIC`/
+     `BEER_*` rebuilds the objects
    - [x] (2026-12-12) README: macOS quarantine note (`xattr -dr com.apple.quarantine`)
 5. [x] (2026-12-12) README "Getting started" from a release download
 
@@ -94,6 +93,8 @@ Small / concrete:
 Clojure alignment (see the direction note: closer to Clojure, not a clone):
 - `ns` takes one `(:require ...)` clause; Clojure allows several, plus
   `(:refer-clojure ...)` etc. Same for `require` with several libspecs
+- Reader: ratios (`1/2`) don't read, and `+7` reads as a symbol; CLAUDE.md
+  lists both as supported
 - No regex literals (`#"..."`); `^meta` is read but not attached to the
   value (`(meta ^{:a 1} [1])` is nil)
 - `with-open` and `doseq` take one binding pair; Clojure takes several

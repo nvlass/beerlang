@@ -1,9 +1,5 @@
 # Future Ideas
 
-## Make beerlang embeddable
-
-As a shared library / set of files that can be compiled in a project
-
 ## Make vms serializable
 
 The idea is to be able to store / load the execution state, or even

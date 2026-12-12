@@ -129,13 +129,8 @@ static Value read_form(Reader* r);
 static Value read_number(Reader* r) {
     char buf[256];
     int i = 0;
-    bool negative = false;
-
-    /* Handle sign */
-    if (peek(r) == '-') {
-        negative = true;
-        buf[i++] = advance(r);
-    } else if (peek(r) == '+') {
+    /* Handle sign (kept in buf for the conversion) */
+    if (peek(r) == '-' || peek(r) == '+') {
         buf[i++] = advance(r);
     }
 
