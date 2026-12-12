@@ -10,7 +10,7 @@ Beerlang is a fully functional Clojure-dialect with a stack-based VM, cooperativ
 
 **Test suite: all passing (100% pass rate)**
 - 330 unit tests (26 suites)
-- 772 REPL smoke tests (776 in a CFFI build)
+- 778 REPL smoke tests (782 in a CFFI build)
 
 **Milestones achieved:**
 - Phase 1: Foundation (types, memory, VM core)

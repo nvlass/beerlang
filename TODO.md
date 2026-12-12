@@ -16,8 +16,8 @@ below, not only on packaging.
 
 Blockers (language):
 - [x] (2026-12-12) `::kw` / `::alias/kw` auto-resolution; all loaders read form by form
-- [ ] `get` on a non-collection: decide (Clojure returns nil / not-found);
-  re-enable the commented-out `get-in` smoke test if we follow Clojure
+- [x] (2026-12-12) `get` follows Clojure: not-found on a non-collection,
+  index lookup on strings
 
 Packaging:
 1. [x] (2026-12-12) Relocatable install: the CLI (`src/repl/main.c`)
@@ -48,7 +48,7 @@ Packaging:
    `docs/releases/<tag>.md`, five tarballs + `SHA256SUMS`). CI runs on every public push;
    `release.yml` hasn't run yet (first `v*` tag). Tag the `public` release commit; tag
    private `main` to match
-   - [ ] `docs/releases/v0.1.0.md`
+   - [x] (2026-12-12) `docs/releases/v0.1.0.md`
    - [x] (2026-12-12) `beer.ffi/find-library` passes file names through;
      `open-library` (used by `lib-handle` / `def-cfn`) falls back to the
      versioned soname from `ldconfig -p` on Linux (`libm.so` is a -dev
@@ -57,9 +57,8 @@ Packaging:
    - [ ] Switching `CFFI`/`STATIC` doesn't rebuild objects (`make CFFI=1`
      after a plain build links the old objects): `make clean` first, or
      make the objects depend on a flags stamp
-   - [ ] README: macOS browser downloads are quarantined (unsigned):
-     `xattr -d com.apple.quarantine`, or download with curl
-5. [ ] README "Getting started" from a release download
+   - [x] (2026-12-12) README: macOS quarantine note (`xattr -dr com.apple.quarantine`)
+5. [x] (2026-12-12) README "Getting started" from a release download
 
 Later: Homebrew tap, WASM REPL as a release asset, signing.
 
@@ -70,9 +69,6 @@ Small / concrete:
   beeros now) —
   see "beeros requests" below. Item 16 (IRQ waits, idle wait) is done on
   the beerlang side; beeros implements its reactor.h
-- `get` on a non-collection throws (`(get 1 :b)`, so also
-  `(get-in {:a 1} [:a :b])`); Clojure returns nil / not-found. Decide
-  whether to follow Clojure
 - `make asan` races under `-j` (`asan: clean all` runs clean in parallel);
   run it as `make asan -j1` or twice
 - stdin/stdout/stderr stay blocking fds: `(read-line *in*)` inside a task
@@ -98,6 +94,8 @@ Small / concrete:
 Clojure alignment (see the direction note: closer to Clojure, not a clone):
 - `ns` takes one `(:require ...)` clause; Clojure allows several, plus
   `(:refer-clojure ...)` etc. Same for `require` with several libspecs
+- No regex literals (`#"..."`); `^meta` is read but not attached to the
+  value (`(meta ^{:a 1} [1])` is nil)
 - `with-open` and `doseq` take one binding pair; Clojure takes several
   (`doseq` nests, and also has `:let`/`:when`/`:while`)
 - To decide: laziness. Sequences are eager (`map`, `filter`, `range` build

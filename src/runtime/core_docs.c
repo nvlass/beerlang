@@ -39,7 +39,7 @@ static const NativeDoc core_docs[] = {
     { "count", "([coll])", "Number of elements; characters for a string; 0 for nil." },
     { "conj", "([coll x & xs])", "coll with the xs added where it is cheapest: at the end of a vector, at the front of a list, into a set or map ([k v] entries)." },
     { "empty?", "([coll])", "True if coll is nil or has no elements." },
-    { "get", "([coll key] [coll key not-found])", "The value at key in a map, index in a vector, or the member of a set; not-found (default nil) when absent." },
+    { "get", "([coll key] [coll key not-found])", "The value at key in a map, index in a vector or string, or the member of a set; not-found (default nil) when absent or when coll has no keys (numbers, keywords, ...)." },
     { "assoc", "([coll k v & kvs])", "A map with the keys set to the values, or a vector with the indexes replaced (index = count appends)." },
     { "dissoc", "([m k & ks])", "The map without the keys." },
     { "disj", "([s & xs])", "The set without the xs." },

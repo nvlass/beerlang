@@ -61,6 +61,40 @@ And a fun "bare-metal" implementation -- https://github.com/nvlass/beeros
 ({:a 1 :b 2} :b)                           ; => 2
 ```
 
+## Getting started
+
+Download a release from the
+[releases page](https://github.com/nvlass/beerlang/releases):
+
+| Platform | Tarball |
+|----------|---------|
+| macOS 11+, Apple silicon | `beerlang-<version>-darwin-arm64.tar.gz` |
+| Linux, glibc 2.35+ (with `beer.ffi`) | `beerlang-<version>-linux-<arch>-cffi.tar.gz` |
+| any Linux (static, no `beer.ffi`) | `beerlang-<version>-linux-<arch>-static.tar.gz` |
+
+`<arch>` is `x86_64` or `arm64`. Then unpack it and put `bin/` on your `PATH`:
+
+```bash
+tar xzf beerlang-0.1.0-linux-x86_64-static.tar.gz
+export PATH="$PWD/beerlang-0.1.0-linux-x86_64-static/bin:$PATH"
+beerlang --version
+beerlang                          # REPL
+beerlang -e '(println "hello")'
+beer new myapp && cd myapp && beer run
+```
+
+The unpacked directory can live anywhere; `beerlang` finds its library next
+to itself.
+
+On macOS, a downloaded binary is quarantined and Gatekeeper refuses to run
+it. Clear the flag once after unpacking:
+
+```bash
+xattr -dr com.apple.quarantine beerlang-0.1.0-darwin-arm64
+```
+
+On Intel Macs and other systems, build from source (below).
+
 ## Building
 
 ```bash

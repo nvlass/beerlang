@@ -1193,7 +1193,7 @@ static Value native_empty_q(VM* vm, int argc, Value* argv) {
     return VALUE_NIL;
 }
 
-/* get: (get map key) or (get map key default) */
+/* get: (get coll key) or (get coll key default) */
 static Value native_get(VM* vm, int argc, Value* argv) {
     if (argc < 2 || argc > 3) {
         vm_error(vm, "get: requires 2 or 3 arguments");
@@ -1229,8 +1229,15 @@ static Value native_get(VM* vm, int argc, Value* argv) {
         return default_val;
     }
 
-    vm_error(vm, "get: first argument must be a map, vector, or nil");
-    return VALUE_NIL;
+    if (is_string(coll) && is_fixnum(key)) {
+        int64_t idx = untag_fixnum(key);
+        if (idx >= 0 && (size_t)idx < string_char_length(coll))
+            return make_char(string_char_at(coll, (size_t)idx));
+    }
+
+    /* Like Clojure: anything else (numbers, keywords, fns...) has no keys */
+    if (is_pointer(default_val)) object_retain(default_val);
+    return default_val;
 }
 
 /* assoc: (assoc map k v ...) => new map with k->v added */
