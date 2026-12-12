@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64-cffi,   runner: macos-15,         variant: cffi }
+          - { name: linux-x86_64,       runner: ubuntu-24.04,     variant: plain }
+          - { name: linux-x86_64-cffi,  runner: ubuntu-22.04,     variant: cffi }
+          - { name: linux-arm64-cffi,   runner: ubuntu-22.04-arm, variant: cffi }
+          - { name: linux-x86_64-static, runner: ubuntu-24.04,    variant: static }
+          - { name: linux-arm64-static, runner: ubuntu-24.04-arm, variant: static }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libffi
+        if: runner.os == 'Linux' && matrix.variant == 'cffi'
+        run: sudo apt-get update && sudo apt-get install -y libffi-dev pkg-config
+
+      - name: Build and test
+        if: matrix.variant != 'static'
+        run: sh scripts/ci-build.sh ${{ matrix.variant }}
+
+      # JavaScript actions don't run in Alpine containers on arm64 runners,
+      # so check out on the host and build in a plain docker run
+      - name: Build and test (Alpine, static)
+        if: matrix.variant == 'static'
+        run: docker run --rm -v "$PWD:/src" -w /src alpine:3.21 sh scripts/ci-build.sh static

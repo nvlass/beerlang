@@ -2471,6 +2471,55 @@ check_multi '(defn calls-q [] (q))
 (def q (fn [] :defined))
 [before (calls-q)]' '[:undefined :defined]' 'defining a var after a failed lookup'
 
+# --- Version, quiet exit ---
+check '*beerlang-version*' '{:major 0, :minor 1, :incremental 0, :qualifier nil}'
+version_out=$("$BEER" --version 2>&1 </dev/null)
+if echo "$version_out" | grep -Eq '^beerlang [0-9]+\.[0-9]+\.[0-9]+ \([a-z]+ [a-z0-9_]+; .*\)$'; then
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: --version => '$version_out'"
+    FAIL=$((FAIL + 1))
+fi
+exit_stderr=$("$BEER" -e '(+ 1 2)' 2>&1 >/dev/null </dev/null)
+if [ -z "$exit_stderr" ]; then
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: release build writes to stderr on exit: '$exit_stderr'"
+    FAIL=$((FAIL + 1))
+fi
+
+# --- CFFI (only in a CFFI=1 build) ---
+if "$BEER" --version </dev/null | grep -q ' cffi'; then
+    case "$(uname -s)" in
+        Darwin) LIBM=libm.dylib ;;
+        *)      LIBM=libm.so.6 ;;
+    esac
+    check_script "(def libm (beer.ffi/open \"$LIBM\"))
+(def c-sqrt (beer.ffi/sym libm \"sqrt\"))
+(println (= 4.0 (beer.ffi/call c-sqrt [:double] :double [16.0])))" 'true' 'ffi/call sqrt from libm'
+    check_script "(require '[beer.ffi :as ffi])
+(def buf (ffi/malloc 8))
+(ffi/cset! buf :int32 0 -7)
+(def v (ffi/cget buf :int32 0))
+(ffi/free buf)
+(println v)" '-7' 'ffi malloc/cset!/cget'
+fi
+
+# --- REPL on /dev/null exits (kqueue/epoll can't watch it) ---
+"$BEER" </dev/null >/dev/null 2>&1 &
+devnull_pid=$!
+for _ in $(seq 50); do
+    kill -0 "$devnull_pid" 2>/dev/null || break
+    sleep 0.1
+done
+if kill -0 "$devnull_pid" 2>/dev/null; then
+    kill "$devnull_pid"
+    echo "FAIL: beerlang </dev/null still running after 5s"
+    FAIL=$((FAIL + 1))
+else
+    PASS=$((PASS + 1))
+fi
+
 echo ""
 echo "===================="
 echo "Passed: $PASS"

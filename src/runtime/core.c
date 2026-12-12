@@ -26,6 +26,7 @@
 #include "function.h"
 #include "namespace.h"
 #include "symbol.h"
+#include "version.h"
 #include "reader.h"
 #include "compiler.h"
 #include "stream.h"
@@ -3413,6 +3414,15 @@ void core_register_utility(void) {
     namespace_define(core_ns, loaded_sym, empty_map);
     object_release(empty_map);
 
+    /* *beerlang-version*, shaped like Clojure's *clojure-version* */
+    Value version_map = hashmap_create_default();
+    hashmap_set(version_map, keyword_intern("major"), make_fixnum(BEERLANG_VERSION_MAJOR));
+    hashmap_set(version_map, keyword_intern("minor"), make_fixnum(BEERLANG_VERSION_MINOR));
+    hashmap_set(version_map, keyword_intern("incremental"), make_fixnum(BEERLANG_VERSION_PATCH));
+    hashmap_set(version_map, keyword_intern("qualifier"), VALUE_NIL);
+    namespace_define(core_ns, symbol_intern("*beerlang-version*"), version_map);
+    object_release(version_map);
+
     /* Initialize *load-path* — BEERPATH (colon-separated) first,
        then BEER_LIB_PATH (single dir, legacy), then "lib/" */
     Value lp_sym = symbol_intern("*load-path*");
@@ -4913,24 +4923,27 @@ static Value native_find_ns(VM* vm, int argc, Value* argv) {
 
 void core_register_macros(void) {
     /* Build candidate paths for core.beer */
-    char env_path[1024] = {0};
+    /* Each BEERPATH entry in order (a CLI install appends its bundled lib) */
+    enum { MAX_ENV_PATHS = 16 };
+    char env_paths[MAX_ENV_PATHS][1024];
+    const char* paths[MAX_ENV_PATHS + 3];
+    int n = 0;
     const char* beerpath = getenv("BEERPATH");
     const char* beer_lib = getenv("BEER_LIB_PATH");
     if (beerpath) {
-        /* Use first entry from BEERPATH */
         char tmp[4096];
         snprintf(tmp, sizeof(tmp), "%s", beerpath);
-        char* colon = strchr(tmp, ':');
-        if (colon) *colon = '\0';
-        if (tmp[0] != '\0')
-            snprintf(env_path, sizeof(env_path), "%s/core.beer", tmp);
+        char* save = NULL;
+        for (char* tok = strtok_r(tmp, ":", &save); tok && n < MAX_ENV_PATHS;
+             tok = strtok_r(NULL, ":", &save)) {
+            snprintf(env_paths[n], sizeof(env_paths[n]), "%s/core.beer", tok);
+            paths[n] = env_paths[n];
+            n++;
+        }
     } else if (beer_lib) {
-        snprintf(env_path, sizeof(env_path), "%s/core.beer", beer_lib);
+        snprintf(env_paths[0], sizeof(env_paths[0]), "%s/core.beer", beer_lib);
+        paths[n++] = env_paths[0];
     }
-
-    const char* paths[4];
-    int n = 0;
-    if (env_path[0]) paths[n++] = env_path;
     paths[n++] = "lib/core.beer";       /* running from project root */
     paths[n++] = "../lib/core.beer";    /* running from bin/ */
     paths[n] = NULL;

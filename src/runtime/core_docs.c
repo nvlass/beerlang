@@ -121,6 +121,7 @@ static const NativeDoc core_docs[] = {
     { "*err*", NULL, "The standard error stream. Dynamic." },
     { "*in*", NULL, "The stream read-line reads from by default. Dynamic." },
     { "*ns*", NULL, "The current namespace's name (a symbol). Dynamic." },
+    { "*beerlang-version*", NULL, "The beerlang version as a map: :major, :minor, :incremental, :qualifier (nil for a release)." },
     { "*load-path*", NULL, "Directories require searches for libraries, before the BEERPATH tar index. Dynamic." },
     { "*loaded-libs*", NULL, "Map whose keys are the names of the loaded libraries (keywords such as :beer.string)." },
 

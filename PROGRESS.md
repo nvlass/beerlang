@@ -10,7 +10,7 @@ Beerlang is a fully functional Clojure-dialect with a stack-based VM, cooperativ
 
 **Test suite: all passing (100% pass rate)**
 - 330 unit tests (26 suites)
-- 754 REPL smoke tests
+- 758 REPL smoke tests
 
 **Milestones achieved:**
 - Phase 1: Foundation (types, memory, VM core)
@@ -213,6 +213,9 @@ Beerlang is a fully functional Clojure-dialect with a stack-based VM, cooperativ
 - `await` blocks the awaiting task until the target is done (it used to yield in a loop: a full core while waiting); `BEER_PLATFORM=embedder` (beeros request 16): tasks park on an embedder's `reactor.h`, e.g. one fd per IRQ, and the idle wait is the embedder's; `make test-embedder`
 - `defonce`, `resolve`, `bound?`; `merge` starts from the largest map, so `(merge big small)` walks only `small` (15 → 3 µs for 38 + 3 keys)
 - `'` is a symbol character after the first (`s'`, `:k'`); `(get-in m ks not-found)` returns not-found only when a key on the path is missing (a stored `nil`/`false` comes back as is) — beeros request 17
+- Relocatable install (the binary finds `../share/beerlang/lib` next to itself; `make test-install`); `beerlang --version`, `*beerlang-version*`; release builds no longer print the leak report on exit
+- fds the OS can't watch (`/dev/null` on kqueue/epoll, regular files on epoll) count as always ready: their waiters wake on the next poll (`beerlang </dev/null` used to hang)
+- Release tooling: `make dist`, `STATIC=1` (musl), `FFI_STATIC=1`, `scripts/ci-build.sh`, GitHub Actions CI and tag-driven releases (`.github/workflows/`)
 - Clojure semantics: `(str nil)` is `""`, `and` returns the first falsy value; `dotimes`
 - Map destructuring (`:keys`/`:strs`/`:syms`/`:or`/`:as`, `{x :x}`, keyword args
   via `& {:keys [...]}`) in `let`/`fn`/`loop`/`doseq`; `loop` destructures

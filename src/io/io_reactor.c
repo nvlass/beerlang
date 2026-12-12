@@ -18,6 +18,7 @@ typedef struct {
     WaitList readers;
     WaitList writers;
     bool watch_read, watch_write;   /* interest currently set in the reactor */
+    bool unpollable;    /* the reactor refused the fd: wake on the next poll */
 } FdWaiters;
 
 struct IOReactor {
@@ -25,6 +26,7 @@ struct IOReactor {
     FdWaiters* fds;     /* indexed by fd */
     int nfds;
     int waiting;        /* total tasks across all lists */
+    int unpollable;     /* fds with unpollable set */
 };
 
 IOReactor* io_reactor_new(void) {
@@ -60,14 +62,39 @@ static FdWaiters* fd_entry(IOReactor* r, int fd) {
     return &r->fds[fd];
 }
 
-/* Bring the reactor's interest for fd in line with its wait lists. */
+/* Bring the reactor's interest for fd in line with its wait lists. An fd
+ * the reactor refuses (kqueue and epoll on /dev/null, epoll on regular
+ * files) is always ready: its waiters wake on the next poll. The flag
+ * lasts only until then, so a new fd reusing the number starts clean. */
 static void sync_interest(IOReactor* r, int fd) {
     FdWaiters* e = &r->fds[fd];
     bool rd = e->readers.n > 0, wr = e->writers.n > 0;
     if (rd == e->watch_read && wr == e->watch_write) return;
-    reactor_set(r->reactor, fd, rd, wr);
+    if (reactor_set(r->reactor, fd, rd, wr) < 0 && (rd || wr)) {
+        if (!e->unpollable) {
+            e->unpollable = true;
+            r->unpollable++;
+        }
+        rd = wr = false;
+    }
     e->watch_read = rd;
     e->watch_write = wr;
+}
+
+static int wake_list(IOReactor* r, Scheduler* sched, WaitList* l);
+
+static int wake_unpollable(IOReactor* r, Scheduler* sched) {
+    int woken = 0;
+    for (int fd = 0; fd < r->nfds && r->unpollable > 0; fd++) {
+        FdWaiters* e = &r->fds[fd];
+        if (!e->unpollable) continue;
+        e->unpollable = false;
+        r->unpollable--;
+        woken += wake_list(r, sched, &e->readers);
+        woken += wake_list(r, sched, &e->writers);
+        sync_interest(r, fd);
+    }
+    return woken;
 }
 
 void io_reactor_wait(IOReactor* r, int fd, bool write, Task* task) {
@@ -138,8 +165,12 @@ int io_reactor_poll(IOReactor* r, Scheduler* sched, int timeout_ms,
     bool watching = watch_fd >= 0 && fd_entry(r, watch_fd) != NULL;
     if (watching) {
         FdWaiters* e = &r->fds[watch_fd];
-        reactor_set(r->reactor, watch_fd, true, e->writers.n > 0);
+        if (reactor_set(r->reactor, watch_fd, true, e->writers.n > 0) < 0) {
+            if (watch_ready) *watch_ready = true;
+            timeout_ms = 0;
+        }
     }
+    if (r->unpollable > 0) timeout_ms = 0;
 
     ReactorEvent events[MAX_POLL_EVENTS];
     int n = reactor_poll(r->reactor, events, MAX_POLL_EVENTS, timeout_ms);
@@ -162,5 +193,5 @@ int io_reactor_poll(IOReactor* r, Scheduler* sched, int timeout_ms,
         if (events[i].writable) woken += wake_list(r, sched, &e->writers);
         sync_interest(r, fd);
     }
-    return woken;
+    return woken + wake_unpollable(r, sched);
 }

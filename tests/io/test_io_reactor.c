@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <fcntl.h>
 
 /* A task object that only needs to be blockable and wakeable */
 static Task* blocked_task(Scheduler* sched) {
@@ -153,6 +154,40 @@ TEST(io_reactor_watch_fd) {
     return NULL;
 }
 
+/* An fd the OS can't watch (kqueue and epoll both refuse /dev/null) is
+ * always ready: its waiters wake on the next poll instead of never */
+TEST(io_reactor_unpollable_fd) {
+    Scheduler* sched = scheduler_new(0);
+    IOReactor* r = sched->io_reactor;
+    int fd = open("/dev/null", O_RDONLY);
+    ASSERT(fd >= 0, "open /dev/null");
+
+    Task* t = blocked_task(sched);
+    io_reactor_wait(r, fd, false, t);
+    ASSERT(io_reactor_poll(r, sched, 2000, -1, NULL) == 1, "reader on /dev/null woken");
+    ASSERT(t->state == TASK_READY, "woken task is ready");
+    ASSERT(io_reactor_waiting(r) == 0, "no task waiting");
+    ASSERT(io_reactor_poll(r, sched, 0, -1, NULL) == 0, "nothing left to wake");
+
+    close(fd);
+    scheduler_free(sched);
+    return NULL;
+}
+
+TEST(io_reactor_unpollable_watch_fd) {
+    Scheduler* sched = scheduler_new(0);
+    IOReactor* r = sched->io_reactor;
+    int fd = open("/dev/null", O_RDONLY);
+
+    bool ready = false;
+    io_reactor_poll(r, sched, 2000, fd, &ready);
+    ASSERT(ready, "/dev/null as the watch fd is readable");
+
+    close(fd);
+    scheduler_free(sched);
+    return NULL;
+}
+
 static const char* all_tests(void) {
     RUN_TEST(io_reactor_create_free);
     RUN_TEST(io_reactor_poll_empty);
@@ -161,6 +196,8 @@ static const char* all_tests(void) {
     RUN_TEST(io_reactor_cancel_fd);
     RUN_TEST(io_reactor_forget);
     RUN_TEST(io_reactor_watch_fd);
+    RUN_TEST(io_reactor_unpollable_fd);
+    RUN_TEST(io_reactor_unpollable_watch_fd);
     return NULL;
 }
 

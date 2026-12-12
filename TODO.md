@@ -9,6 +9,59 @@
 - REPL smoke tests: 733 (`bash tests/smoke_test.sh`)
 - **Last Updated:** 2026-11-06
 
+## v0.1.0 Release (planned 2026-12-12)
+
+Goal: a downloadable, relocatable beerlang. Blocked on the language items
+below, not only on packaging.
+
+Blockers (language):
+- [ ] `::kw` auto-resolution (see Open Items)
+- [ ] `get` on a non-collection: decide (Clojure returns nil / not-found);
+  re-enable the commented-out `get-in` smoke test if we follow Clojure
+
+Packaging:
+1. [x] (2026-12-12) Relocatable install: the CLI (`src/repl/main.c`)
+   appends the bundled lib (`<exe>/../share/beerlang/lib`, or `../lib` in
+   the source tree) to `BEERPATH`; `core.beer` is looked up in every
+   `BEERPATH` entry. `make install` puts the real binary in `bin/`, `beer`
+   is a symlink, no wrappers, no `lib/beerlang/`. `make test-install`.
+   Tarball layout `beerlang-<ver>-<os>-<arch>/{bin,share/beerlang/lib}`.
+   Linux (`/proc/self/exe`) not yet run: check on the Linux box / in CI.
+   Note: `beer` as a symlink keeps subcommand dispatch in the binary, the
+   opposite of "CLI redesign phase 2" (dispatch in the shell script)
+2. [x] (2026-12-12) Hygiene: the leak report only in `DEBUG` /
+   `BEER_TRACK_ALLOCS` builds; `beerlang --version` / `-v` prints
+   `beerlang 0.1.0 (darwin arm64; net shell crypto aot)` (adds `musl;`,
+   `cffi`, `debug` when they apply); `*beerlang-version*` (Clojure's
+   `*clojure-version*` shape). The version lives only in
+   `include/version.h`; the release tag must match it
+3. [~] (2026-12-12) Variants: macOS arm64 with CFFI (libffi is in the
+   system, `MACOSX_DEPLOYMENT_TARGET=11.0`); Linux x86_64 + arm64 as
+   `-static` (musl, `STATIC=1`, built in `alpine:3.21`; static musl has no
+   `dlopen`, so no CFFI) and `-cffi` (glibc, `CFFI=1 FFI_STATIC=1`, built
+   on ubuntu-22.04). No Intel Macs. `make dist [DIST_VARIANT=...]`,
+   `scripts/ci-build.sh plain|cffi|static [dist]`. Smoke tests cover
+   `beer.ffi` when the binary has `cffi`. Verified on macOS only: Linux and
+   Alpine first run in CI
+4. [~] (2026-12-12) `.github/workflows/ci.yml` (push to main, PRs) and
+   `release.yml` (tag `v*`: tag must match `include/version.h`, notes from
+   `docs/releases/<tag>.md`, five tarballs + `SHA256SUMS`). Not run yet:
+   the first public push runs CI. Tag the `public` release commit; tag
+   private `main` to match
+   - [ ] `docs/releases/v0.1.0.md`
+   - [ ] `beer.ffi/find-library` maps `"m"` to `libm.so`, which on Linux
+     exists only with the -dev packages (and on x86_64 is a linker script
+     `dlopen` can't load): a release user's `def-cfn` fails. Needs
+     versioned sonames (`libm.so.6`) or an `ldconfig -p` lookup
+   - [ ] Switching `CFFI`/`STATIC` doesn't rebuild objects (`make CFFI=1`
+     after a plain build links the old objects): `make clean` first, or
+     make the objects depend on a flags stamp
+   - [ ] README: macOS browser downloads are quarantined (unsigned):
+     `xattr -d com.apple.quarantine`, or download with curl
+5. [ ] README "Getting started" from a release download
+
+Later: Homebrew tap, WASM REPL as a release asset, signing.
+
 ## Open Items at a Glance
 
 Small / concrete:

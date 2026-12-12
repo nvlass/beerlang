@@ -33,11 +33,14 @@ void memory_init(void) {
 
 /* Shutdown and report leaks */
 void memory_shutdown(void) {
+#if defined(DEBUG) || defined(BEER_TRACK_ALLOCS)
+    /* Compiled units stay alive by design, so release builds stay quiet */
     if (g_stats.current_allocated > 0 || g_stats.objects_alive > 0) {
         fprintf(stderr, "WARNING: Memory leaks detected!\n");
         fprintf(stderr, "  Bytes still allocated: %zu\n", g_stats.current_allocated);
         fprintf(stderr, "  Objects still alive: %zu\n", g_stats.objects_alive);
     }
+#endif
 }
 
 /* Get memory statistics */

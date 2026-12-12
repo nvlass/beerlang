@@ -11,6 +11,11 @@
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
+#include <limits.h>
+#include <stdint.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include "beerlang.h"
 #include "memory.h"
 #include "symbol.h"
@@ -616,9 +621,111 @@ static void print_usage(void) {
     printf("  -e <expr>      Evaluate expression and print result (repeatable)\n");
     printf("  --trace        Enable opcode tracing\n");
     printf("  --help, -h     Show this help\n");
+    printf("  --version, -v  Show the version and built-in features\n");
+}
+
+/* The bundled library dir, found next to the executable so an install can
+ * be moved: <exe>/../share/beerlang/lib (installed) or <exe>/../lib (bin/
+ * in the source tree). It goes after any BEERPATH entries. */
+static void add_bundled_lib_to_beerpath(const char* argv0) {
+    char exe[PATH_MAX];
+    char real[PATH_MAX];
+    bool found = false;
+#if defined(__APPLE__)
+    uint32_t size = sizeof(exe);
+    found = _NSGetExecutablePath(exe, &size) == 0;
+#elif defined(__linux__)
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) { exe[n] = '\0'; found = true; }
+#endif
+    if (!found) {
+        if (!strchr(argv0, '/')) return;
+        snprintf(exe, sizeof(exe), "%s", argv0);
+    }
+    if (!realpath(exe, real)) return;
+    char* slash = strrchr(real, '/');
+    if (!slash) return;
+    *slash = '\0';
+
+    static const char* candidates[] = { "../share/beerlang/lib", "../lib", NULL };
+    char lib[PATH_MAX];
+    char probe[PATH_MAX + 16];
+    bool have_lib = false;
+    for (int i = 0; candidates[i] && !have_lib; i++) {
+        char joined[PATH_MAX + 32];
+        snprintf(joined, sizeof(joined), "%s/%s", real, candidates[i]);
+        if (!realpath(joined, lib)) continue;
+        snprintf(probe, sizeof(probe), "%s/core.beer", lib);
+        have_lib = access(probe, R_OK) == 0;
+    }
+    if (!have_lib) return;
+
+    const char* old = getenv("BEERPATH");
+    if (!old || old[0] == '\0') {
+        const char* legacy = getenv("BEER_LIB_PATH");
+        if (legacy) return;
+        setenv("BEERPATH", lib, 1);
+        return;
+    }
+    /* Already listed (e.g. BEERPATH=lib from the source tree)? */
+    char copy[4096];
+    snprintf(copy, sizeof(copy), "%s", old);
+    char* save = NULL;
+    for (char* tok = strtok_r(copy, ":", &save); tok; tok = strtok_r(NULL, ":", &save)) {
+        char tok_real[PATH_MAX];
+        if (realpath(tok, tok_real) && strcmp(tok_real, lib) == 0) return;
+    }
+    char joined[4096 + PATH_MAX + 2];
+    snprintf(joined, sizeof(joined), "%s:%s", old, lib);
+    setenv("BEERPATH", joined, 1);
+}
+
+/* "beerlang 0.1.0 (darwin arm64; cffi net shell crypto aot)" */
+static void print_version(void) {
+#if defined(__APPLE__)
+    const char* os = "darwin";
+#elif defined(__linux__)
+    const char* os = "linux";
+#else
+    const char* os = "unknown";
+#endif
+#if defined(__aarch64__) || defined(__arm64__)
+    const char* arch = "arm64";
+#elif defined(__x86_64__)
+    const char* arch = "x86_64";
+#elif defined(__riscv) && __riscv_xlen == 64
+    const char* arch = "riscv64";
+#else
+    const char* arch = "unknown";
+#endif
+    printf("beerlang %d.%d.%d (%s %s;", BEERLANG_VERSION_MAJOR,
+           BEERLANG_VERSION_MINOR, BEERLANG_VERSION_PATCH, os, arch);
+#if defined(__linux__) && !defined(__GLIBC__)
+    printf(" musl;");
+#endif
+#ifdef BEER_CFFI
+    printf(" cffi");
+#endif
+#ifndef BEER_NO_NET
+    printf(" net");
+#endif
+#ifndef BEER_NO_SHELL
+    printf(" shell");
+#endif
+#ifndef BEER_NO_CRYPTO
+    printf(" crypto");
+#endif
+#ifndef BEER_NO_AOT
+    printf(" aot");
+#endif
+#ifdef DEBUG
+    printf(" debug");
+#endif
+    printf(")\n");
 }
 
 int main(int argc, char** argv) {
+    add_bundled_lib_to_beerpath(argv[0]);
     bool trace = false;
     const char* subcommand = NULL;
     const char* subcmd_arg = NULL;
@@ -641,6 +748,9 @@ int main(int argc, char** argv) {
 #endif
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             print_usage();
+            return 0;
+        } else if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-v") == 0) {
+            print_version();
             return 0;
         } else if (strcmp(argv[i], "-e") == 0) {
             if (i + 1 >= argc) {

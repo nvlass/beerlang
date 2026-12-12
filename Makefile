@@ -13,8 +13,22 @@ ifeq ($(CFFI),1)
     EXTRA_LDFLAGS += -lffi
   else
     EXTRA_CFLAGS  += $(shell pkg-config --cflags libffi 2>/dev/null)
-    EXTRA_LDFLAGS += $(shell pkg-config --libs libffi 2>/dev/null || echo -lffi) -ldl
+    ifeq ($(FFI_STATIC),1)
+      # libffi.a into the binary: no libffi.so version to match at runtime
+      EXTRA_LDFLAGS += -Wl,-Bstatic -lffi -Wl,-Bdynamic -ldl
+    else
+      EXTRA_LDFLAGS += $(shell pkg-config --libs libffi 2>/dev/null || echo -lffi) -ldl
+    endif
   endif
+endif
+
+# STATIC=1: a fully static binary (musl). Static musl has no dlopen, so no CFFI
+STATIC ?= 0
+ifeq ($(STATIC),1)
+  ifeq ($(CFFI),1)
+    $(error STATIC=1 can't be combined with CFFI=1: a static binary can't dlopen)
+  endif
+  EXTRA_LDFLAGS += -static
 endif
 
 CFLAGS = -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wpedantic -O2 -fno-strict-aliasing -Iinclude -Ivendor -I. $(EXTRA_CFLAGS)
@@ -49,11 +63,12 @@ TEST_BINS = $(patsubst $(TEST_DIR)/%.c,$(BIN_DIR)/test_%,$(TEST_SRCS))
 # Install paths — override with: make install PREFIX=~/.local
 PREFIX     ?= /usr/local
 BINDIR      = $(PREFIX)/bin
-LIBEXECDIR  = $(PREFIX)/lib/beerlang
+# Pre-0.1.0 installs put the binary here; install and uninstall remove it
+OLD_LIBEXECDIR = $(PREFIX)/lib/beerlang
 SHAREDIR    = $(PREFIX)/share/beerlang
 
 # Targets
-.PHONY: all clean test test-embedder bench repl repl-trace debug track-leaks asan install uninstall libbeerlang embed wasm wasm-docker help
+.PHONY: all clean test test-embedder test-install dist bench repl repl-trace debug track-leaks asan install uninstall libbeerlang embed wasm wasm-docker help
 
 all: $(BIN_DIR)/beerlang
 
@@ -174,45 +189,27 @@ lib/tools.tar: lib/tools/beer/tools.beer
 	cd lib/tools && COPYFILE_DISABLE=1 tar cf ../tools.tar beer/tools.beer
 
 # Install
-# Installs the binary and standard library under PREFIX (default /usr/local).
+# Installs the binary and standard library under PREFIX (default /usr/local):
 #
-#   beerlang   — REPL/script runner (wrapper that sets BEERPATH + execs binary)
-#   beer       — project tool CLI (subcommand dispatch → beer.tools)
+#   bin/beerlang         REPL / script runner / project tool
+#   bin/beer             symlink to beerlang
+#   share/beerlang/lib   standard library
 #
-# Examples:
+# The binary finds share/beerlang/lib next to itself, so the installed tree
+# can be moved (or unpacked from a release tarball) anywhere.
+#
 #   make install                       # → /usr/local
-#   make install PREFIX=/opt/beerlang
 #   make install PREFIX=$$HOME/.local
 install: $(BIN_DIR)/beerlang lib/tools.tar
 	@echo "Installing beerlang to $(PREFIX)..."
-	install -d $(BINDIR) $(LIBEXECDIR) $(SHAREDIR)/lib
-	install -m 755 $(BIN_DIR)/beerlang $(LIBEXECDIR)/beerlang
-	cp -r lib/. $(SHAREDIR)/lib/
-	@{ \
-	  echo '#!/bin/sh'; \
-	  echo 'export BEERPATH="$(SHAREDIR)/lib"'; \
-	  echo 'exec "$(LIBEXECDIR)/beerlang" "$$@"'; \
-	} > $(BINDIR)/beerlang
-	chmod 755 $(BINDIR)/beerlang
-	@{ \
-	  echo '#!/bin/sh'; \
-	  echo '# beer — beerlang project tool'; \
-	  echo '# Subcommands are implemented in beer.tools ($(SHAREDIR)/lib/tools/).'; \
-	  echo '# Adding a directory earlier in BEERPATH overrides any bundled library.'; \
-	  echo '_BEER_BIN="$(LIBEXECDIR)/beerlang"'; \
-	  echo 'export BEERPATH="$(SHAREDIR)/lib"'; \
-	  echo 'case "$$1" in'; \
-	  echo '  new|run|build|ubertar)'; \
-	  echo '    exec "$$_BEER_BIN" "$$@";;'; \
-	  echo '  *)'; \
-	  echo '    exec "$$_BEER_BIN" "$$@";;'; \
-	  echo 'esac'; \
-	} > $(BINDIR)/beer
-	chmod 755 $(BINDIR)/beer
+	rm -rf $(OLD_LIBEXECDIR)
+	install -d $(BINDIR) $(SHAREDIR)/lib
+	install -m 755 $(BIN_DIR)/beerlang $(BINDIR)/beerlang
+	ln -sf beerlang $(BINDIR)/beer
 	install -m 755 scripts/beer-probe $(BINDIR)/beer-probe
+	cp -r lib/. $(SHAREDIR)/lib/
 	@echo ""
-	@echo "  binary:     $(BINDIR)/beerlang"
-	@echo "  beer:       $(BINDIR)/beer"
+	@echo "  binary:     $(BINDIR)/beerlang (and beer)"
 	@echo "  beer-probe: $(BINDIR)/beer-probe"
 	@echo "  library:    $(SHAREDIR)/lib"
 	@echo ""
@@ -224,13 +221,31 @@ uninstall:
 	rm -f  $(BINDIR)/beerlang
 	rm -f  $(BINDIR)/beer
 	rm -f  $(BINDIR)/beer-probe
-	rm -rf $(LIBEXECDIR)
+	rm -rf $(OLD_LIBEXECDIR)
 	rm -rf $(SHAREDIR)
 	@echo "Done."
 
+# Release tarball: make install into dist/<name>, then tar it.
+#   make dist                       # dist/beerlang-0.1.0-darwin-arm64.tar.gz
+#   make dist STATIC=1 DIST_VARIANT=static
+VERSION := $(shell awk '/define BEERLANG_VERSION_(MAJOR|MINOR|PATCH)/ {printf "%s%s", sep, $$3; sep="."}' include/version.h)
+DIST_OS := $(shell uname -s | tr A-Z a-z)
+DIST_ARCH := $(subst aarch64,arm64,$(shell uname -m))
+DIST_NAME = beerlang-$(VERSION)-$(DIST_OS)-$(DIST_ARCH)$(if $(DIST_VARIANT),-$(DIST_VARIANT))
+dist: $(BIN_DIR)/beerlang lib/tools.tar
+	rm -rf dist/$(DIST_NAME) dist/$(DIST_NAME).tar.gz
+	$(MAKE) --no-print-directory install PREFIX=$(CURDIR)/dist/$(DIST_NAME) >/dev/null
+	cp LICENSE THIRD_PARTY_LICENSES.md README.md dist/$(DIST_NAME)/
+	COPYFILE_DISABLE=1 tar -C dist -czf dist/$(DIST_NAME).tar.gz $(DIST_NAME)
+	@echo "dist/$(DIST_NAME).tar.gz"
+
+# Install-tree test: install to a temp prefix, move it, run it from elsewhere
+test-install: $(BIN_DIR)/beerlang
+	bash tests/install_test.sh
+
 # Clean
 clean:
-	rm -rf $(BUILD_DIR) $(BIN_DIR)
+	rm -rf $(BUILD_DIR) $(BIN_DIR) dist
 	@echo "Cleaned build artifacts"
 
 # Help
@@ -250,6 +265,8 @@ help:
 	@echo "  make track-leaks   Build with allocation tracking (--dump-leaks)"
 	@echo "  make asan          Build with AddressSanitizer"
 	@echo "  make test          Run all tests"
+	@echo "  make test-install  Install to a temp prefix, move it, run it from elsewhere"
+	@echo "  make dist          Build dist/beerlang-<ver>-<os>-<arch>[-DIST_VARIANT].tar.gz"
 	@echo "  make bench         Run micro-benchmarks (compares with the previous run)"
 	@echo "  make bench REF=sha Benchmark another commit with the current benchmark set"
 	@echo "  make repl          Start REPL"
@@ -260,7 +277,6 @@ help:
 	@echo "Install variables (override on command line):"
 	@echo "  PREFIX=$(PREFIX)"
 	@echo "  BINDIR=$(BINDIR)"
-	@echo "  LIBEXECDIR=$(LIBEXECDIR)"
 	@echo "  SHAREDIR=$(SHAREDIR)"
 	@echo ""
 	@echo "Examples:"
@@ -269,6 +285,8 @@ help:
 	@echo ""
 	@echo "Optional features (set on command line):"
 	@echo "  CFFI=1    Enable C Foreign Function Interface via libffi (default: 0)"
+	@echo "  FFI_STATIC=1  Link libffi statically (Linux, with CFFI=1)"
+	@echo "  STATIC=1  Fully static binary (musl; not with CFFI=1)"
 	@echo ""
 	@echo "Build variables:"
 	@echo "  CC=$(CC)"

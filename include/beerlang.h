@@ -11,10 +11,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* Version */
-#define BEERLANG_VERSION_MAJOR 0
-#define BEERLANG_VERSION_MINOR 1
-#define BEERLANG_VERSION_PATCH 0
+#include "version.h"
 
 /* Forward declarations */
 typedef struct Value Value;

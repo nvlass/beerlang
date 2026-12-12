@@ -48,3 +48,6 @@ editors/emacs/*.elc
 *.beerc
 examples/raylib_game/game
 examples/embedded_http/embedded_http
+
+# Release tarballs
+dist/
