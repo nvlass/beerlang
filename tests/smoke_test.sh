@@ -2490,6 +2490,36 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# --- ::kw auto-resolved keywords (read time, against the current ns) ---
+check '::foo'                                      ':user/foo'
+check "'::foo"                                     ':user/foo'
+check '(= ::foo :user/foo)'                        'true'
+check '(read-string "::a")'                        ':user/a'
+check '{::a 1}'                                    '{:user/a 1}'
+check_multi '(ns kw.repl)
+::k' ':kw.repl/k' '::kw after ns, next REPL line'
+check_multi "(require '[beer.string :as s])
+::s/x" ':beer.string/x' '::alias/kw'
+check_multi "(require 'beer.string)
+::beer.string/x" ':beer.string/x' '::full.ns/kw'
+check '(try (read-string "::nope/x") (catch e (:message e)))' '"read-string: <read-string>:1:0: Invalid keyword ::nope/x: no alias or namespace nope"'
+check '(try (read-string "::") (catch e (:message e)))' '"read-string: <read-string>:1:0: Invalid keyword: ::"'
+check '(load-string "(ns kw.ls) (pr-str ::a)")'   '":kw.ls/a"'
+check_script '(ns kw.file)
+(defn f [] ::a)
+(println (f) (= ::a :kw.file/a))' ':kw.file/a true' '::kw in a script after its ns form'
+kw_tmp=$(mktemp -d)
+mkdir -p "$kw_tmp/kwlib"
+printf '(ns kwlib.core)\n(def k ::x)\n' > "$kw_tmp/kwlib/core.beer"
+printf '(require (quote [kwlib.core :as kc]))\n(println kc/k)\n' > "$kw_tmp/main.beer"
+kw_lib_out=$(BEERPATH="$kw_tmp:lib" "$BEER" "$kw_tmp/main.beer" </dev/null 2>&1 | tail -1)
+if [ "$kw_lib_out" = ":kwlib.core/x" ]; then PASS=$((PASS + 1)); else
+    echo "FAIL: ::kw in a required lib => '$kw_lib_out'"; FAIL=$((FAIL + 1)); fi
+rm -rf "$kw_tmp"
+check_e_out=$("$BEER" -e '(ns e.ns) ::k' </dev/null 2>/dev/null | tail -1)
+if [ "$check_e_out" = ":e.ns/k" ]; then PASS=$((PASS + 1)); else
+    echo "FAIL: -e '(ns e.ns) ::k' => '$check_e_out'"; FAIL=$((FAIL + 1)); fi
+
 # --- CFFI (only in a CFFI=1 build) ---
 if "$BEER" --version </dev/null | grep -q ' cffi'; then
     case "$(uname -s)" in
@@ -2505,6 +2535,13 @@ if "$BEER" --version </dev/null | grep -q ' cffi'; then
 (def v (ffi/cget buf :int32 0))
 (ffi/free buf)
 (println v)" '-7' 'ffi malloc/cset!/cget'
+    # By short name: on Linux libm.so is a -dev symlink or a linker script,
+    # so this needs the versioned soname (libm.so.6) from ldconfig
+    check_script "(require '[beer.ffi :as ffi])
+(ffi/def-cfn c-sqrt \"m\" \"sqrt\" [:double] :double)
+(println (= 4.0 (c-sqrt 16.0)))" 'true' 'def-cfn by short library name'
+    check_script "(require '[beer.ffi :as ffi])
+(println (ffi/find-library \"libm.so.6\") (ffi/find-library \"/opt/x/libfoo.dylib\"))" 'libm.so.6 /opt/x/libfoo.dylib' 'find-library passes file names through'
 fi
 
 # --- REPL on /dev/null exits (kqueue/epoll can't watch it) ---

@@ -665,20 +665,21 @@
 (defn load-string "Evaluates every form in the string s and returns the last value; name labels errors. The current namespace is restored afterwards."
   ([s] (load-string s "<string>"))
   ([s name]
-   (let* [forms (__read-all s name)
-          n (count forms)
-          saved (__current-ns)]
+   ; form by form: (ns ...) is in effect when ::kw in later forms is read
+   (let* [saved (__current-ns)]
      (try
-       (loop [i 0 result nil]
-         (if (< i n)
-           (recur (inc i)
-                  (try
-                    (eval (nth forms i))
-                    (catch e
-                      (throw (ex-info (str "load: error in " name " (form " (inc i) "): "
-                                           (or (get e :message) (pr-str e)))
-                                      {:file name :form (inc i) :cause e})))))
-           result))
+       (loop [i 0 at [0 1 0] result nil]
+         (let* [next (__read-next s name at)]
+           (if next
+             (recur (inc i)
+                    (nth next 1)
+                    (try
+                      (eval (nth next 0))
+                      (catch e
+                        (throw (ex-info (str "load: error in " name " (form " (inc i) "): "
+                                             (or (get e :message) (pr-str e)))
+                                        {:file name :form (inc i) :cause e})))))
+             result)))
        (finally
          (if (not= (__current-ns) saved) (in-ns saved)))))))
 

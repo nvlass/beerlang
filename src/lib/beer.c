@@ -47,24 +47,22 @@ static int beer_run_source(BeerState* B, const char* src,
                             const char* filename, Value* result_out) {
     if (result_out) *result_out = VALUE_NIL;
 
+    /* Form by form, so a file's (ns ...) is in effect for ::kw after it */
     Reader* reader = reader_new(src, filename);
-    Value all_forms = reader_read_all(reader);
-    if (reader_has_error(reader)) {
-        snprintf(B->last_error, sizeof(B->last_error),
-                 "read error: %s", reader_error_msg(reader));
-        reader_free(reader);
-        object_release(all_forms);
-        return 1;
-    }
-    reader_free(reader);
-
     int error = 0;
-    size_t n_forms = vector_length(all_forms);
-    for (size_t fi = 0; fi < n_forms; fi++) {
-        Value form = vector_get(all_forms, fi);
+    for (size_t fi = 0; !reader_at_end(reader); fi++) {
+        Value form = reader_read(reader);
+        if (reader_has_error(reader)) {
+            snprintf(B->last_error, sizeof(B->last_error),
+                     "read error: %s", reader_error_msg(reader));
+            if (is_pointer(form)) object_release(form);
+            error = 1;
+            break;
+        }
         Compiler* compiler = compiler_new(filename);
         CompiledCode* code = compile(compiler, form);
         if (compiler_has_error(compiler)) {
+            if (is_pointer(form)) object_release(form);
             snprintf(B->last_error, sizeof(B->last_error),
                      "compile error (form %zu): %s", fi + 1,
                      compiler_error_msg(compiler));
@@ -108,22 +106,32 @@ static int beer_run_source(BeerState* B, const char* src,
             /* Keep code+constants alive even on error — function objects may
              * reference these buffers, and we must not free them. */
             core_retain_unit(code, constants);
+            if (is_pointer(form)) object_release(form);
             break;
         }
 
-        /* Capture result of last form if requested */
-        if (result_out && fi == n_forms - 1 && !vm_stack_empty(task->vm)) {
-            *result_out = task->vm->stack[task->vm->stack_pointer - 1];
-            beer_retain(*result_out);
+        /* The last form's result, if requested */
+        if (result_out) {
+            beer_release(*result_out);
+            *result_out = VALUE_NIL;
+            if (!vm_stack_empty(task->vm)) {
+                *result_out = task->vm->stack[task->vm->stack_pointer - 1];
+                beer_retain(*result_out);
+            }
         }
 
         object_release(task_val);
         /* Keep code+constants alive: function objects store raw pointers
          * into these buffers.  core_retain_unit owns them from here on. */
         core_retain_unit(code, constants);
+        if (is_pointer(form)) object_release(form);
     }
 
-    object_release(all_forms);
+    reader_free(reader);
+    if (error && result_out) {
+        beer_release(*result_out);
+        *result_out = VALUE_NIL;
+    }
 
     /* Run tasks spawned by the loaded forms.
      *

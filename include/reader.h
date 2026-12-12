@@ -63,6 +63,11 @@ Value reader_read(Reader* r);
  */
 Value reader_read_all(Reader* r);
 
+/* True at end of input (after whitespace and comments) or after an error.
+ * Loaders read form by form: read, compile, run, then read the next, so
+ * a file's (ns ...) is in effect when ::kw in the later forms is read. */
+bool reader_at_end(Reader* r);
+
 /* Check if reader has an error */
 bool reader_has_error(Reader* r);
 

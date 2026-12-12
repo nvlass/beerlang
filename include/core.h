@@ -70,11 +70,13 @@ void core_register_bytes(void);
 /* Load and execute a beerlang source file */
 #include "value.h"
 #include "vm.h"
+#include "namespace.h"
 Value native_load(VM* vm, int argc, Value* argv);
 
 /* Read, compile and run every form of source in the current namespace;
  * errors are thrown in vm (fatal when it has no handler) and name the
  * source and the form */
+void core_set_current_ns(Namespace* ns);
 Value core_load_source(VM* vm, const char* source, const char* name);
 /* The same, in namespace ns (created if needed), restoring the current one
  * afterwards: how an embedder loads lib/core.beer into beer.core */

@@ -59,6 +59,8 @@
 #include "native.h"
 #include "reader.h"
 #include "compiler.h"
+#include "core.h"
+#include "cons.h"
 
 /* Forward declaration */
 extern NamespaceRegistry* global_namespace_registry;
@@ -429,6 +431,23 @@ static Value native_read_header(VM* vm, int argc, Value* argv) {
 }
 
 /* (beerc/compile-file! path) → nil (writes .beerc alongside .beer) */
+static bool is_sym(Value v) {
+    return is_pointer(v) && object_type(v) == TYPE_SYMBOL;
+}
+
+/* The namespace a top-level (ns X ...) or (in-ns 'X) switches to, or NULL */
+static const char* ns_form_target(Value form) {
+    if (!is_cons(form) || !is_sym(car(form))) return NULL;
+    const char* h = symbol_str(car(form));
+    bool is_ns = strcmp(h, "ns") == 0, is_in_ns = strcmp(h, "in-ns") == 0;
+    if (!is_ns && !is_in_ns) return NULL;
+    Value arg = list_second(form);
+    if (is_in_ns && is_cons(arg) && is_sym(car(arg))
+        && strcmp(symbol_str(car(arg)), "quote") == 0)
+        arg = list_second(arg);
+    return is_sym(arg) ? symbol_str(arg) : NULL;
+}
+
 static Value native_compile_file(VM* vm, int argc, Value* argv) {
     if (argc != 1 || !is_string(argv[0])) {
         vm_error(vm, "beerc/compile-file!: requires 1 string path argument");
@@ -458,52 +477,75 @@ static Value native_compile_file(VM* vm, int argc, Value* argv) {
     if (src_mtime < 0) src_mtime = 0;
     uint32_t src_crc = crc32_of_data((const uint8_t*)src_buf, n_read);
 
-    /* Parse */
+    /* Read and compile form by form. A top-level (ns ...) / (in-ns ...) is
+     * also run, as load would: the rest of the file reads ::kw and
+     * ::alias/kw in that namespace, and its required libs' macros are
+     * there for expansion. The caller's namespace is restored after. */
+    Namespace* saved_ns = namespace_registry_current(global_namespace_registry);
     Reader* reader = reader_new(src_buf, src_path);
-    Value forms_vec = reader_read_all(reader);
-    free(src_buf);
-
-    if (reader_has_error(reader)) {
-        char msg[512];
-        snprintf(msg, sizeof(msg), "beerc/compile-file!: read error in %s: %s",
-                 src_path, reader_error_msg(reader));
-        reader_free(reader);
-        object_release(forms_vec);
-        vm_error(vm, msg);
-        return VALUE_NIL;
-    }
-    reader_free(reader);
-
-    size_t n_forms = vector_length(forms_vec);
-
-    /* Compile each form — macro expansion uses already-loaded namespaces */
-    CompiledCode** codes = malloc(n_forms * sizeof(CompiledCode*));
-    if (!codes && n_forms > 0) {
-        object_release(forms_vec);
-        vm_error(vm, "beerc/compile-file!: out of memory");
-        return VALUE_NIL;
-    }
-
-    for (size_t i = 0; i < n_forms; i++) {
-        Value form = vector_get(forms_vec, i);
+    size_t n_forms = 0, cap = 16;
+    CompiledCode** codes = malloc(cap * sizeof(CompiledCode*));
+    char msg[512];
+    msg[0] = '\0';
+    while (codes && !reader_at_end(reader)) {
+        size_t start = reader->pos;
+        Value form = reader_read(reader);
+        if (reader_has_error(reader)) {
+            snprintf(msg, sizeof(msg), "beerc/compile-file!: read error in %s: %s",
+                     src_path, reader_error_msg(reader));
+            if (is_pointer(form)) object_release(form);
+            break;
+        }
+        if (n_forms == cap) {
+            cap *= 2;
+            CompiledCode** grown = realloc(codes, cap * sizeof(CompiledCode*));
+            if (!grown) {
+                snprintf(msg, sizeof(msg), "beerc/compile-file!: out of memory");
+                if (is_pointer(form)) object_release(form);
+                break;
+            }
+            codes = grown;
+        }
         Compiler* compiler = compiler_new(src_path);
-        codes[i] = compile(compiler, form);
-
+        CompiledCode* code = compile(compiler, form);
         if (compiler_has_error(compiler)) {
-            char msg[512];
             snprintf(msg, sizeof(msg), "beerc/compile-file!: compile error in %s (form %zu): %s",
-                     src_path, i + 1, compiler_error_msg(compiler));
-            compiled_code_free(codes[i]);
+                     src_path, n_forms + 1, compiler_error_msg(compiler));
+            compiled_code_free(code);
             compiler_free(compiler);
-            for (size_t j = 0; j < i; j++) compiled_code_free(codes[j]);
-            free(codes);
-            object_release(forms_vec);
-            vm_error(vm, msg);
-            return VALUE_NIL;
+            if (is_pointer(form)) object_release(form);
+            break;
         }
         compiler_free(compiler);
+        codes[n_forms++] = code;
+
+        const char* target = ns_form_target(form);
+        if (target) {
+            char* text = strndup(src_buf + start, reader->pos - start);
+            core_load_source(vm, text ? text : "", src_path);
+            free(text);
+            if (vm->error) {
+                if (is_pointer(form)) object_release(form);
+                break;
+            }
+            Namespace* ns = namespace_registry_get(global_namespace_registry, target);
+            if (ns) core_set_current_ns(ns);
+        }
+        if (is_pointer(form)) object_release(form);
     }
-    object_release(forms_vec);
+    bool failed = !codes || msg[0] != '\0' || vm->error;
+    reader_free(reader);
+    free(src_buf);
+    if (saved_ns && namespace_registry_current(global_namespace_registry) != saved_ns)
+        core_set_current_ns(saved_ns);
+    if (failed) {
+        if (codes) {
+            for (size_t i = 0; i < n_forms; i++) compiled_code_free(codes[i]);
+            free(codes);
+        }
+        if (!vm->error) vm_error(vm, msg[0] ? msg : "beerc/compile-file!: out of memory");
+        return VALUE_NIL;
+    }
 
     /* Determine .beerc path: replace trailing .beer with .beerc */
     size_t src_len = strlen(src_path);

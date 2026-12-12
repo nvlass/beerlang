@@ -487,6 +487,14 @@ Value read_keyword(Reader* r) {
 }
 ```
 
+`::name` reads as `:<current-ns>/name`, and `::alias/name` resolves `alias`
+through the current namespace's aliases, then as a full namespace name; an
+unknown alias is a read error. Because this happens at read time, every
+loader (`load`, `load-string`, `require`, the script runner, the REPL, `-e`,
+`beerc/compile-file!`, the embedding API) reads one form, runs it, then
+reads the next: a file's `(ns ...)` is in effect for the forms after it.
+`compile-file!` doesn't run forms, except a top-level `ns` / `in-ns`.
+
 #### Character Reading
 
 ```c

@@ -15,7 +15,7 @@ Goal: a downloadable, relocatable beerlang. Blocked on the language items
 below, not only on packaging.
 
 Blockers (language):
-- [ ] `::kw` auto-resolution (see Open Items)
+- [x] (2026-12-12) `::kw` / `::alias/kw` auto-resolution; all loaders read form by form
 - [ ] `get` on a non-collection: decide (Clojure returns nil / not-found);
   re-enable the commented-out `get-in` smoke test if we follow Clojure
 
@@ -41,18 +41,19 @@ Packaging:
    `dlopen`, so no CFFI) and `-cffi` (glibc, `CFFI=1 FFI_STATIC=1`, built
    on ubuntu-22.04). No Intel Macs. `make dist [DIST_VARIANT=...]`,
    `scripts/ci-build.sh plain|cffi|static [dist]`. Smoke tests cover
-   `beer.ffi` when the binary has `cffi`. Verified on macOS only: Linux and
-   Alpine first run in CI
+   `beer.ffi` when the binary has `cffi`. CI green on all six jobs
+   (2026-12-12, public run 48955315510)
 4. [~] (2026-12-12) `.github/workflows/ci.yml` (push to main, PRs) and
    `release.yml` (tag `v*`: tag must match `include/version.h`, notes from
-   `docs/releases/<tag>.md`, five tarballs + `SHA256SUMS`). Not run yet:
-   the first public push runs CI. Tag the `public` release commit; tag
+   `docs/releases/<tag>.md`, five tarballs + `SHA256SUMS`). CI runs on every public push;
+   `release.yml` hasn't run yet (first `v*` tag). Tag the `public` release commit; tag
    private `main` to match
    - [ ] `docs/releases/v0.1.0.md`
-   - [ ] `beer.ffi/find-library` maps `"m"` to `libm.so`, which on Linux
-     exists only with the -dev packages (and on x86_64 is a linker script
-     `dlopen` can't load): a release user's `def-cfn` fails. Needs
-     versioned sonames (`libm.so.6`) or an `ldconfig -p` lookup
+   - [x] (2026-12-12) `beer.ffi/find-library` passes file names through;
+     `open-library` (used by `lib-handle` / `def-cfn`) falls back to the
+     versioned soname from `ldconfig -p` on Linux (`libm.so` is a -dev
+     symlink, and a linker script on x86_64). Smoke-tested in CI's Linux
+     CFFI jobs
    - [ ] Switching `CFFI`/`STATIC` doesn't rebuild objects (`make CFFI=1`
      after a plain build links the old objects): `make clean` first, or
      make the objects depend on a flags stamp
@@ -72,11 +73,6 @@ Small / concrete:
 - `get` on a non-collection throws (`(get 1 :b)`, so also
   `(get-in {:a 1} [:a :b])`); Clojure returns nil / not-found. Decide
   whether to follow Clojure
-- `::kw` isn't auto-resolved (reads as a keyword named `:kw`). Resolving
-  at read time needs `load`, the file runner and `beerc` to read
-  form-by-form instead of `reader_read_all` up front, or the file's
-  `(ns ...)` hasn't run yet
-
 - `make asan` races under `-j` (`asan: clean all` runs clean in parallel);
   run it as `make asan -j1` or twice
 - stdin/stdout/stderr stay blocking fds: `(read-line *in*)` inside a task
@@ -945,8 +941,8 @@ routes into a buffer; nothing there calls `open` on its files. A
 fn-backed stream type would still give the host `with-out-str` and nREPL
 `:out`, and would replace the fake fds; see "Open Items at a Glance".
 
-Related: `::kw` resolution needs form-by-form reading in `load`; a
-`load-string` built on `core_load_source` inherits that.
+Related: `::kw` resolution (done 2026-12-12) reads form by form in every
+loader.
 
 ---
 

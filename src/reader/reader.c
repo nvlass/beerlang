@@ -10,6 +10,7 @@
 #include "reader.h"
 #include "buffer.h"
 #include "beerlang.h"
+#include "namespace.h"
 
 /* ================================================================
  * Character Utilities
@@ -350,6 +351,13 @@ static Value read_keyword(Reader* r) {
         return VALUE_NIL;
     }
 
+    /* ::kw and ::alias/kw resolve now, against the current namespace: a
+     * loader reads a form only after the previous one ran, so a file's
+     * (ns ...) is in effect for the forms after it */
+    size_t start_line = r->line, start_col = r->column > 0 ? r->column - 1 : 0;
+    bool auto_resolve = peek(r) == ':';
+    if (auto_resolve) advance(r);
+
     char buf[256];
     int i = 0;
 
@@ -364,12 +372,40 @@ static Value read_keyword(Reader* r) {
     buf[i] = '\0';
 
     if (i == 0) {
-        reader_error(r, "Keyword cannot be empty");
+        if (auto_resolve) { r->line = start_line; r->column = start_col; }
+        reader_error(r, auto_resolve ? "Invalid keyword: ::" : "Keyword cannot be empty");
         return VALUE_NIL;
     }
 
-    /* Parse namespace/name */
     char* slash = strchr(buf, '/');
+    if (auto_resolve) {
+        r->line = start_line;   /* errors below point at the keyword; */
+        size_t end_col = r->column;
+        r->column = start_col;
+        Namespace* cur = global_namespace_registry
+            ? namespace_registry_current(global_namespace_registry) : NULL;
+        if (!cur) {
+            reader_error(r, "Invalid keyword ::%s: no current namespace", buf);
+            return VALUE_NIL;
+        }
+        if (!slash) { r->column = end_col; return keyword_intern_ns(cur->name, buf); }
+        *slash = '\0';
+        if (slash[1] == '\0' || buf[0] == '\0') {
+            *slash = '/';
+            reader_error(r, "Invalid keyword: ::%s", buf);
+            return VALUE_NIL;
+        }
+        const char* target = namespace_resolve_alias(cur, symbol_intern(buf));
+        if (!target && namespace_registry_get(global_namespace_registry, buf)) target = buf;
+        if (!target) {
+            reader_error(r, "Invalid keyword ::%s/%s: no alias or namespace %s", buf, slash + 1, buf);
+            return VALUE_NIL;
+        }
+        r->column = end_col;
+        return keyword_intern_ns(target, slash + 1);
+    }
+
+    /* Parse namespace/name */
     if (slash != NULL) {
         /* Qualified keyword: :namespace/name */
         *slash = '\0';
@@ -896,6 +932,12 @@ Value reader_read(Reader* r) {
     }
 
     return read_form(r);
+}
+
+bool reader_at_end(Reader* r) {
+    if (r->error) return true;
+    skip_whitespace_and_comments(r);
+    return peek(r) == '\0';
 }
 
 Value reader_read_all(Reader* r) {

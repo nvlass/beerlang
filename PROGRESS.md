@@ -10,7 +10,7 @@ Beerlang is a fully functional Clojure-dialect with a stack-based VM, cooperativ
 
 **Test suite: all passing (100% pass rate)**
 - 330 unit tests (26 suites)
-- 758 REPL smoke tests
+- 772 REPL smoke tests (776 in a CFFI build)
 
 **Milestones achieved:**
 - Phase 1: Foundation (types, memory, VM core)
@@ -215,6 +215,8 @@ Beerlang is a fully functional Clojure-dialect with a stack-based VM, cooperativ
 - `'` is a symbol character after the first (`s'`, `:k'`); `(get-in m ks not-found)` returns not-found only when a key on the path is missing (a stored `nil`/`false` comes back as is) — beeros request 17
 - Relocatable install (the binary finds `../share/beerlang/lib` next to itself; `make test-install`); `beerlang --version`, `*beerlang-version*`; release builds no longer print the leak report on exit
 - fds the OS can't watch (`/dev/null` on kqueue/epoll, regular files on epoll) count as always ready: their waiters wake on the next poll (`beerlang </dev/null` used to hang)
+- `::kw` and `::alias/kw` resolve at read time against the current namespace (Clojure's rules); every loader reads one form at a time, so a file's `(ns ...)` applies to the forms after it; `beerc/compile-file!` runs top-level `ns`/`in-ns`
+- `beer.ffi`: `find-library` passes file names through; `open-library` falls back to the versioned soname from `ldconfig -p` on Linux
 - Release tooling: `make dist`, `STATIC=1` (musl), `FFI_STATIC=1`, `scripts/ci-build.sh`, GitHub Actions CI and tag-driven releases (`.github/workflows/`)
 - Clojure semantics: `(str nil)` is `""`, `and` returns the first falsy value; `dotimes`
 - Map destructuring (`:keys`/`:strs`/`:syms`/`:or`/`:as`, `{x :x}`, keyword args

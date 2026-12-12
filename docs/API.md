@@ -971,8 +971,10 @@ Args: `fn-name lib-name c-symbol arg-types ret-type`
 
 | Function | Description |
 |----------|-------------|
-| `ffi/lib-handle` | Return a cached dlopen handle (opens on first call) |
-| `ffi/find-library` | Resolve short name to platform path (`"m"` → `"libm.dylib"`) |
+| `ffi/lib-handle` | Return a cached dlopen handle (opens on first call, via `open-library`) |
+| `ffi/open-library` | dlopen a library by short or file name; on Linux falls back to the versioned soname (`libm.so` → `libm.so.6`) |
+| `ffi/find-library` | Resolve short name to platform file name (`"m"` → `"libm.dylib"` / `"libm.so"`); names with `/`, `.so` or `.dylib` pass through |
+| `ffi/ldconfig-soname` | The versioned soname `ldconfig -p` lists (`"libm.so"` → `"libm.so.6"`), or nil |
 | `ffi/current-abi` | ABI string for the current platform, e.g. `"arm64-darwin"` |
 
 ### Probe generator (`beer.ffi.probe`)

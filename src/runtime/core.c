@@ -47,7 +47,6 @@ static Value native_request_interrupt(VM* vm, int argc, Value* argv);
 static Value native_interrupt_task(VM* vm, int argc, Value* argv);
 static Value native_current_task(VM* vm, int argc, Value* argv);
 static Value native_compile(VM* vm, int argc, Value* argv);
-static Value native_read_all(VM* vm, int argc, Value* argv);
 static Value native_macroexpand_1(VM* vm, int argc, Value* argv);
 static Value native_macroexpand(VM* vm, int argc, Value* argv);
 static size_t value_sprint(Value v, char** buf, size_t* cap, size_t len);
@@ -1969,6 +1968,11 @@ static void set_current_ns(Namespace* ns) {
     if (core_ns) namespace_define(core_ns, symbol_intern("*ns*"), symbol_intern(ns->name));
 }
 
+/* Sets the binding of *ns* when one is active, else the global current ns */
+void core_set_current_ns(Namespace* ns) {
+    set_current_ns(ns);
+}
+
 /* ---- Dynamic vars: binding, set!, ^:dynamic (lib/core.beer macros) ---- */
 
 /* Resolve sym as the caller's code would: aliases and unqualified names
@@ -2387,26 +2391,45 @@ static Value native_read_string(VM* vm, int argc, Value* argv) {
     return result;
 }
 
-/* (__read-all s name) => vector of every form in s; read errors are thrown
- * as "load: read error in <name>: ..." */
-static Value native_read_all(VM* vm, int argc, Value* argv) {
-    if (argc != 2 || !is_string(argv[0]) || !is_string(argv[1])) {
-        vm_error(vm, "__read-all: requires a source string and a name");
+/* (__read-next s name pos) => [form pos'] for the next form of s from byte
+ * offset pos (with its line and column, [pos line col]), or nil at the end.
+ * load-string reads one form at a time so a file's (ns ...) is in effect
+ * when ::kw in later forms is read. Read errors throw "load: read error in". */
+static Value native_read_next(VM* vm, int argc, Value* argv) {
+    if (argc != 3 || !is_string(argv[0]) || !is_string(argv[1]) || !is_vector(argv[2])
+        || vector_length(argv[2]) != 3) {
+        vm_error(vm, "__read-next: requires a source string, a name and [pos line col]");
         return VALUE_NIL;
     }
     const char* name = string_cstr(argv[1]);
     Reader* reader = reader_new(string_cstr(argv[0]), name);
-    Value forms = reader_read_all(reader);
+    reader->pos = (size_t)untag_fixnum(vector_get(argv[2], 0));
+    reader->line = (size_t)untag_fixnum(vector_get(argv[2], 1));
+    reader->column = (size_t)untag_fixnum(vector_get(argv[2], 2));
+    if (reader_at_end(reader)) {
+        reader_free(reader);
+        return VALUE_NIL;
+    }
+    Value form = reader_read(reader);
     if (reader_has_error(reader)) {
         char buf[512];
         snprintf(buf, sizeof(buf), "load: read error in %s: %s", name, reader_error_msg(reader));
         reader_free(reader);
-        if (is_pointer(forms)) object_release(forms);
+        if (is_pointer(form)) object_release(form);
         vm_throw_error(vm, buf);
         return VALUE_NIL;
     }
+    Value state = vector_create(3);
+    vector_push(state, make_fixnum((int64_t)reader->pos));
+    vector_push(state, make_fixnum((int64_t)reader->line));
+    vector_push(state, make_fixnum((int64_t)reader->column));
     reader_free(reader);
-    return forms;
+    Value result = vector_create(2);
+    vector_push(result, form);
+    vector_push(result, state);
+    if (is_pointer(form)) object_release(form);
+    object_release(state);
+    return result;
 }
 
 /* =================================================================
@@ -3383,7 +3406,7 @@ void core_register_utility(void) {
     register_native(core_ns, "macroexpand", native_macroexpand);
     register_native(core_ns, "in-ns", native_in_ns);
     register_native(core_ns, "__compile", native_compile);
-    register_native(core_ns, "__read-all", native_read_all);
+    register_native(core_ns, "__read-next", native_read_next);
     register_native(core_ns, "__load", native_load);
     register_native(core_ns, "request-interrupt!", native_request_interrupt);
     register_native(core_ns, "interrupt!", native_interrupt_task);
@@ -4711,23 +4734,21 @@ Value core_load_source_ns(VM* caller_vm, const char* source, const char* name, c
 
 static Value load_forms(VM* caller_vm, const char* source, const char* name) {
     char buf[512];
+    /* Form by form: each form is read after the previous one ran, so a
+     * file's (ns ...) is in effect for ::kw in the forms after it */
     Reader* reader = reader_new(source, name);
-    Value forms = reader_read_all(reader);
-
-    if (reader_has_error(reader)) {
-        snprintf(buf, sizeof(buf), "load: read error in %s: %s", name, reader_error_msg(reader));
-        reader_free(reader);
-        if (is_pointer(forms)) object_release(forms);
-        vm_throw_error(caller_vm, buf);
-        return VALUE_NIL;
-    }
-    reader_free(reader);
-
-    size_t n_forms = vector_length(forms);
     Value last_result = VALUE_NIL;
 
-    for (size_t i = 0; i < n_forms; i++) {
-        Value form = vector_get(forms, i);
+    for (size_t i = 0; !reader_at_end(reader); i++) {
+        Value form = reader_read(reader);
+        if (reader_has_error(reader)) {
+            snprintf(buf, sizeof(buf), "load: read error in %s: %s", name, reader_error_msg(reader));
+            reader_free(reader);
+            if (is_pointer(form)) object_release(form);
+            if (is_pointer(last_result)) object_release(last_result);
+            vm_throw_error(caller_vm, buf);
+            return VALUE_NIL;
+        }
 
         Compiler* compiler = compiler_new(name);
         CompiledCode* code = compile(compiler, form);
@@ -4737,7 +4758,8 @@ static Value load_forms(VM* caller_vm, const char* source, const char* name) {
                      name, i + 1, compiler_error_msg(compiler));
             compiled_code_free(code);
             compiler_free(compiler);
-            object_release(forms);
+            if (is_pointer(form)) object_release(form);
+            reader_free(reader);
             if (is_pointer(last_result)) object_release(last_result);
             vm_throw_error(caller_vm, buf);
             return VALUE_NIL;
@@ -4778,7 +4800,8 @@ static Value load_forms(VM* caller_vm, const char* source, const char* name) {
             object_release(task_val);
             /* Functions from this unit may already be stored in vars */
             core_retain_unit(code, constants);
-            object_release(forms);
+            if (is_pointer(form)) object_release(form);
+            reader_free(reader);
             if (is_pointer(last_result)) object_release(last_result);
             /* An interrupt passes through unchanged so it keeps skipping catch */
             if (interrupted) vm_rethrow(caller_vm, vm_interrupt_exception());
@@ -4793,9 +4816,10 @@ static Value load_forms(VM* caller_vm, const char* source, const char* name) {
         object_release(task_val);
 
         core_retain_unit(code, constants);
+        if (is_pointer(form)) object_release(form);
     }
 
-    object_release(forms);
+    reader_free(reader);
     return last_result;
 }
 

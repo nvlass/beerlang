@@ -196,26 +196,23 @@ static int eval_form(const char* source, const char* filename) {
 static int cmd_eval_exprs(const char** exprs, int n) {
     int result = 0;
     for (int ei = 0; ei < n; ei++) {
+        /* Form by form, so (ns x) ::k reads ::k in x */
         Reader* reader = reader_new(exprs[ei], "-e");
-        Value all_forms = reader_read_all(reader);
-        if (reader_has_error(reader)) {
-            fprintf(stderr, "beer -e: read error: %s\n", reader_error_msg(reader));
-            reader_free(reader);
-            object_release(all_forms);
-            result = 1;
-            break;
-        }
-        reader_free(reader);
-
-        size_t n_forms = vector_length(all_forms);
-        for (size_t fi = 0; fi < n_forms; fi++) {
-            Value form = vector_get(all_forms, fi);
+        while (!reader_at_end(reader)) {
+            Value form = reader_read(reader);
+            if (reader_has_error(reader)) {
+                fprintf(stderr, "beer -e: read error: %s\n", reader_error_msg(reader));
+                if (is_pointer(form)) object_release(form);
+                result = 1;
+                break;
+            }
             Compiler* compiler = compiler_new("-e");
             CompiledCode* code = compile(compiler, form);
             if (compiler_has_error(compiler)) {
                 fprintf(stderr, "beer -e: compile error: %s\n", compiler_error_msg(compiler));
                 compiled_code_free(code);
                 compiler_free(compiler);
+                if (is_pointer(form)) object_release(form);
                 result = 1;
                 break;
             }
@@ -252,9 +249,10 @@ static int cmd_eval_exprs(const char** exprs, int n) {
             object_release(task_val);
             keep_unit(code, constants);
             compiler_free(compiler);
+            if (is_pointer(form)) object_release(form);
             if (result) break;
         }
-        object_release(all_forms);
+        reader_free(reader);
         if (result) break;
     }
     if (global_scheduler) scheduler_run_until_done(global_scheduler);
@@ -515,23 +513,15 @@ static int run_repl(void) {
         }
 
         /* Process the accumulated complete form(s) */
+        /* Form by form: (ns x) ::k on one line reads ::k in x */
         Reader* reader = reader_new(accum, "<repl>");
-        Value all_forms = reader_read_all(reader);
-
-        if (reader_has_error(reader)) {
-            printf("Read error: %s\n", reader_error_msg(reader));
-            reader_free(reader);
-            object_release(all_forms);
-            accum_len = 0;
-            accum[0] = '\0';
-            line_number++;
-            continue;
-        }
-        reader_free(reader);
-
-        size_t n_forms = vector_length(all_forms);
-        for (size_t fi = 0; fi < n_forms; fi++) {
-            Value form = vector_get(all_forms, fi);
+        while (!reader_at_end(reader)) {
+            Value form = reader_read(reader);
+            if (reader_has_error(reader)) {
+                printf("Read error: %s\n", reader_error_msg(reader));
+                if (is_pointer(form)) object_release(form);
+                break;
+            }
 
             Compiler* compiler = compiler_new("<repl>");
             CompiledCode* code = compile(compiler, form);
@@ -540,6 +530,7 @@ static int run_repl(void) {
                 printf("Compile error: %s\n", compiler_error_msg(compiler));
                 compiled_code_free(code);
                 compiler_free(compiler);
+                if (is_pointer(form)) object_release(form);
                 continue;
             }
 
@@ -589,9 +580,9 @@ static int run_repl(void) {
             keep_unit(code, constants);
 
             compiler_free(compiler);
+            if (is_pointer(form)) object_release(form);
         }
-
-        object_release(all_forms);
+        reader_free(reader);
 
         /* Reset accumulator and advance prompt counter */
         accum_len = 0;

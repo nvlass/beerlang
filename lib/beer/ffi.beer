@@ -8,19 +8,51 @@
 
 (def *handles* (atom {}))
 
-(defn find-library [lib-name]
-  (let [os (str/trim (:out (sh/exec "uname" "-s")))]
-    (cond
-      (= os "Darwin") (str "lib" lib-name ".dylib")
-      (= os "Linux")  (str "lib" lib-name ".so")
-      :else           (str "lib" lib-name ".so"))))
+(defn find-library
+  "The file name dlopen gets for lib-name: \"m\" is libm.dylib on macOS and libm.so elsewhere. A name with a / or a .so / .dylib in it is used as is."
+  [lib-name]
+  (if (or (str/includes? lib-name "/") (str/includes? lib-name ".so")
+          (str/ends-with? lib-name ".dylib"))
+    lib-name
+    (let [os (str/trim (:out (sh/exec "uname" "-s")))]
+      (if (= os "Darwin")
+        (str "lib" lib-name ".dylib")
+        (str "lib" lib-name ".so")))))
+
+(defn ldconfig-soname
+  "The versioned soname ldconfig -p lists for file (\"libm.so\" gives \"libm.so.6\"), or nil (no ldconfig, e.g. musl, or not listed)."
+  [file]
+  (let [out (some (fn [cmd]
+                    (let [r (sh/exec cmd "-p")]
+                      (if (= 0 (:exit r)) (:out r) nil)))
+                  ["ldconfig" "/sbin/ldconfig" "/usr/sbin/ldconfig"])
+        prefix (str file ".")]
+    (if out
+      (some (fn [line]
+              (let [name (first (str/split (str/trim line) " "))]
+                (if (str/starts-with? name prefix) name nil)))
+            (str/split out "\n"))
+      nil)))
+
+; libfoo.so is a -dev package symlink on Linux (libm.so is even a linker
+; script on x86_64): a machine without the -dev package only has the
+; versioned soname, which dlopen then finds for the right architecture
+(defn open-library
+  "A dlopen handle for lib-name (see find-library); on Linux, falls back to the versioned soname from ldconfig."
+  [lib-name]
+  (let [file (find-library lib-name)]
+    (try
+      (beer.ffi/open file)
+      (catch e
+        (let [soname (if (str/ends-with? file ".so") (ldconfig-soname file) nil)]
+          (if soname (beer.ffi/open soname) (throw e)))))))
 
 (defn lib-handle
-  "Return a cached dlopen handle for lib-name (short name, e.g. \"m\", \"z\").
+  "Return a cached dlopen handle for lib-name (short name, e.g. \"m\", \"z\", or a file name).
    Opens the library the first time; subsequent calls return the cached handle."
   [lib-name]
   (or (get @*handles* lib-name)
-      (let [h (beer.ffi/open (find-library lib-name))]
+      (let [h (open-library lib-name)]
         (swap! *handles* assoc lib-name h)
         h)))
 
