@@ -631,7 +631,7 @@
 ; :read returns the contents as a string, or nil if path can't be read.
 ; nil means the host file system.
 (def ^:dynamic *fs*
-  "nil for the host file system, or a map {:read (fn [path]) :write! (fn [path s append?])} that slurp, spit, load and require go through."
+  "nil for the host file system, or a map {:read (fn [path]) :write! (fn [path s append?])} that slurp, spit, load and require go through. s is a string, or a ByteBuffer when spit is given one (tar/create does)."
   nil)
 
 (defn __read-file [path]
@@ -645,7 +645,7 @@
         s))
     (__slurp path)))
 
-(defn spit "Writes the string content to the file at path; :append true appends (through *fs* when set)." [path content & opts]
+(defn spit "Writes content, a string or a ByteBuffer (all of it), to the file at path; :append true appends (through *fs* when set)." [path content & opts]
   (if *fs*
     ((get *fs* :write!) path content (if (= (first opts) :append) (second opts) false))
     (apply __spit path content opts)))

@@ -933,6 +933,31 @@ keys wait for a caller that needs them. `require` now needs `core.beer`
       `false`/`nil`. A sentinel walk does it: `(get m k sentinel)` at
       each step, not-found as soon as it's the sentinel.
 
+
+18. **`beer.tar`: binary contents, and archives as bytes (2026-12-12,
+    small, from beeros's project packing).** DONE 2026-12-12: `tar/bytes`
+    (ByteBuffer archive; contents strings or ByteBuffers), `tar/read-entry-bytes`,
+    `read-entry` sized by length (throws on non-UTF-8), `tar/create` =
+    `bytes` + `spit` (through `*fs*`), `spit` takes a ByteBuffer. C side:
+    `tar_build` in memory, `tar_read_file` returns the length
+    - **Strings, cut at the first zero byte.** `tar_create`
+      (`src/io/tarindex.c`) takes each content as a C string and sizes it
+      with `strlen`, so a file with a NUL byte (an image, a font, a
+      compiled blob) is cut short, and the entry is too short with no
+      error. `tar/read-entry` has the same problem the other way:
+      `string_from_cstr` on what `tar_read_file` read. Accept a
+      ByteBuffer (or a string, sized by its byte count) as an entry's
+      contents, and give `read-entry` a way to return a ByteBuffer
+      (`read-entry-bytes`, or an option).
+    - **Archives in memory.** `tar/create` writes with `fopen`, past
+      `*fs*` (the "still open from item 1" note above), so an embedder
+      can't use it. A `(tar/bytes {name contents})` returning the
+      archive as a ByteBuffer would let the embedder write it itself
+      (`spit`/its own file system) and `beer build` use the same code.
+      `tar/create` could then be `bytes` plus a write.
+    - Not urgent for beeros: it writes ustar in beerlang (`beer.ustar`,
+      `lib/ustar.beer` there) and can switch when this lands.
+
 Not needed from beerlang after all (checked against beeros 2026-10-19):
 user-defined streams. beeros's terminal and beermacs's eval output use
 `beer.tty/capture-stream`, a stream on an fd that beeros's own `write()`
@@ -1197,6 +1222,48 @@ Erlang-inspired distributed computing for beerlang. Design goal: pure beerlang l
 - [x] Smoke tests: start/stop/restart, double-start, monitor/demonitor,
   heartbeat keepalive (the two-node remote-ask tests are occasionally flaky
   on timing)
+
+**Cluster measurement (2026-12-13)** — `tests/integration/benchmarks/hive_cluster.sh [N...]`:
+N nodes, one process each, on loopback (M-series Mac, 8 cores, so past 8 nodes
+they share cores):
+
+| nodes | mesh (avg/max) | seq ask RTT | ask every peer | concurrent asks, cluster | idle CPU/node | RSS/node |
+|------:|---------------:|------------:|---------------:|-------------------------:|--------------:|---------:|
+| 4  | 9 / 12 ms  | 0.5 ms | 1.6 ms | 13,600/s | 0.5% | 3 MB |
+| 8  | 11 / 20 ms | 1.5 ms | 15 ms  | 7,000/s  | 0.4% | 5 MB |
+| 16 | 19 / 27 ms | 3.7 ms | 112 ms | 5,600/s  | 0.4% | 4 MB |
+| 32 | 76 / 98 ms | 7.8 ms | 406 ms | 4,600/s  | 0.4% | 5 MB |
+
+Before the run could finish, the wire protocol had to be fixed: frames were
+strings, so a length-prefix byte >= 0x80 (any frame >= 128 bytes, e.g. a
+WELCOME with a few members) and `MSG-BYE` (0xFF) went out as 2-byte UTF-8
+characters, lengths counted characters not bytes, and `read-frame` took a
+short `read-bytes` (frame split across reads) as EOF. Readers dropped their
+connections, the accepting side can't reconnect (its member entry has no
+host/port), and asks hung forever. Now frames are ByteBuffers
+(`read-bytes!`, `write-bytes`), read-frame loops until a frame is whole, and
+frames are capped at 16 MiB. Probably also the old "occasionally flaky"
+remote-ask tests.
+
+Open, from the measurement:
+- CPU per ask is the ceiling: ~300 us of CPU per round trip (EDN pr-str/
+  read-string, `random-hex` reply id, atoms, a spawned task per reply)
+- `ask` has no timeout: a lost reply or a dead node blocks the caller forever
+- A node that accepted a connection can't reconnect to that peer (no host/
+  port in its member entry)
+- `stop-node!` leaves heartbeat tasks in their 5 s sleep: the process exits
+  up to 5 s later (interrupt them)
+- A connection reader that stops reading doesn't close its socket, so the
+  peer keeps writing into it
+- `TCP_NODELAY` is now set on TCP sockets (no difference on loopback;
+  matters with delayed ACKs on real networks)
+
+**Transport hook — done (2026-12-13):** `start-node!` takes `:transport`
+(`:listen :accept :connect :read! :write! :close`); the default is host TCP,
+and `beer.tcp` is only loaded for it. `tests/hive/mem_transport.beer` runs a
+node over channels (no sockets; also passes on `BEER_NET=0`). For beeros: an
+adapter over its `beer.tcp` (`connect`/`listen`/`accept`/`send!`/`recv!`/
+`close!`), plus `beer.crypto` for the HMAC handshake.
 
 **Remaining:**
 - **Phase 4 — Security:** eval sandboxing, resource quotas

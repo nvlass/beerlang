@@ -85,6 +85,11 @@ Value stream_read_bytes(Value stream, size_t n);
  * no data accumulated. */
 Value stream_read_bytes_nb(Value stream, size_t n, bool* would_block);
 
+/* Raw read of up to n bytes into dst (no UTF-8 handling). Returns as soon as
+ * some bytes are available: the count (> 0), 0 at end of input (or on an
+ * error), or STREAM_WOULDBLOCK for a nonblocking stream with nothing to read. */
+ssize_t stream_read_raw(Value stream, uint8_t* dst, size_t n);
+
 /* Append bytes to the write buffer without flushing (grows as needed). */
 int stream_append(Value stream, const char* data, size_t len);
 

@@ -4,8 +4,11 @@
   Frame format:
     [varint: payload-length] [1 byte: msg-type] [payload (EDN)]
 
-  Length covers msg-type + payload together.
-  Varint encoding: MQTT/LEB128 — 7 bits per byte, MSB=1 means more bytes follow.")
+  Length covers msg-type + payload together, in bytes (the EDN is UTF-8).
+  Varint encoding: MQTT/LEB128 — 7 bits per byte, MSB=1 means more bytes follow.
+  Frames are ByteBuffers; streams are read with read-bytes! and written with
+  write-bytes."
+  (:require [beer.bytes :as b]))
 
 ;; ============================================================
 ;; Message type constants
@@ -36,25 +39,37 @@
 ;; Varint encoding (MQTT / LEB128 style)
 ;; ============================================================
 
-(defn encode-varint
-  "Encode non-negative integer n as a varint byte sequence.
-  Returns a string (byte buffer) of 1-4 bytes."
+;; Largest frame read-frame accepts (msg-type + payload). A length prefix
+;; past it means a corrupt or hostile peer: the connection is dropped.
+(def MAX-FRAME-BYTES (* 16 1024 1024))
+
+(defn -varint-bytes
+  "The varint encoding of non-negative n as a vector of byte values."
   [n]
   (loop [n n acc []]
-    (let [b    (bit-and n 0x7F)
-          rest (bit-shift-right n 7)]
-      (if (zero? rest)
-        (apply str (map char (conj acc b)))
-        (recur rest (conj acc (bit-or b 0x80)))))))
+    (let [low  (bit-and n 0x7F)
+          more (bit-shift-right n 7)]
+      (if (zero? more)
+        (conj acc low)
+        (recur more (conj acc (bit-or low 0x80)))))))
+
+(defn encode-varint
+  "Encode non-negative integer n as a varint: a ByteBuffer of 1-4 bytes."
+  [n]
+  (let [bs  (-varint-bytes n)
+        buf (b/alloc (count bs))]
+    (dotimes [i (count bs)] (b/u8! buf i (nth bs i)))
+    buf))
 
 (defn decode-varint
-  "Decode a varint from string bytes starting at offset.
-  Returns [value new-offset]."
-  [bytes offset]
+  "Decode a varint from ByteBuffer buf starting at byte offset.
+  Returns [value new-offset], or nil if buf ends first."
+  [buf offset]
   (loop [shift 0 value 0 i offset]
-    (let [b (char-code (nth bytes i))]
-      (let [value-next (bit-or value (bit-shift-left (bit-and b 0x7F) shift))]
-        (if (zero? (bit-and b 0x80))
+    (when (< i (b/capacity buf))
+      (let [byte       (b/u8 buf i)
+            value-next (bit-or value (bit-shift-left (bit-and byte 0x7F) shift))]
+        (if (zero? (bit-and byte 0x80))
           [value-next (inc i)]
           (recur (+ shift 7) value-next (inc i)))))))
 
@@ -63,62 +78,78 @@
 ;; ============================================================
 
 (defn encode-frame
-  "Encode a message as a wire frame.
+  "Encode a message as a wire frame: a ByteBuffer.
   msg-type is a byte constant (e.g. MSG-SEND).
-  payload is a map — will be serialized as EDN via pr-str."
+  payload is serialized as EDN via pr-str."
   [msg-type payload]
-  (let [body    (pr-str payload)
-        payload-len (+ 1 (count body))  ; 1 for msg-type byte
-        varint  (encode-varint payload-len)
-        type-ch (str (char msg-type))]
-    (str varint type-ch body)))
+  (let [body   (b/from-string (pr-str payload))
+        n      (inc (b/capacity body))          ; msg-type byte + payload
+        prefix (-varint-bytes n)
+        plen   (count prefix)
+        frame  (b/alloc (+ plen n))]
+    (dotimes [i plen] (b/u8! frame i (nth prefix i)))
+    (b/u8! frame plen msg-type)
+    (b/copy! frame (inc plen) body 0 (b/capacity body))
+    frame))
+
+(defn -decode-body
+  "{:msg-type :payload} from frame body bytes (msg-type byte + EDN), or nil
+  if the EDN isn't UTF-8 text."
+  [buf start n]
+  (let [edn (b/->string (b/slice buf (inc start) (dec n)))]
+    (when edn
+      {:msg-type (b/u8 buf start)
+       :payload  (read-string edn)})))
 
 (defn decode-frame
-  "Decode a complete frame from string bytes starting at offset.
-  Returns {:msg-type t :payload map :next-offset n}
-  or nil if not enough bytes."
-  [bytes offset]
-  (when (< offset (count bytes))
-    (let [[payload-len body-start] (decode-varint bytes offset)]
-      (when (<= (+ body-start payload-len) (count bytes))
-        (let [msg-type (char-code (nth bytes body-start))
-              edn-start (inc body-start)
-              edn-end   (+ body-start payload-len)
-              edn-str   (subs bytes edn-start edn-end)]
-          {:msg-type    msg-type
-           :payload     (read-string edn-str)
-           :next-offset edn-end})))))
+  "Decode a complete frame from ByteBuffer buf starting at byte offset.
+  Returns {:msg-type t :payload map :next-offset n}, or nil if buf doesn't
+  hold a whole frame there."
+  [buf offset]
+  (let [[n start] (decode-varint buf offset)]
+    (when (and n (pos? n) (<= (+ start n) (b/capacity buf)))
+      (let [frame (-decode-body buf start n)]
+        (when frame (assoc frame :next-offset (+ start n)))))))
 
 ;; ============================================================
 ;; Stream I/O
 ;; ============================================================
 
 (defn write-frame
-  "Write a frame to a stream."
+  "Write a frame to a stream. The whole frame goes into the stream's buffer
+  in one write, so frames from concurrent tasks never interleave."
   [stream msg-type payload]
-  (write stream (encode-frame msg-type payload))
+  (write-bytes stream (encode-frame msg-type payload))
   (flush stream))
 
+(defn -read-fully!
+  "Fill buf from position to limit with (read! conn buf). true, or nil if
+  the connection ends first."
+  [read! conn buf]
+  (loop []
+    (if (zero? (b/remaining buf))
+      true
+      (when (read! conn buf)
+        (recur)))))
+
 (defn read-frame
-  "Read one complete frame from stream.
-  Blocks until a full frame is available.
-  Returns {:msg-type t :payload map} or nil on EOF/error."
-  [stream]
-  ;; Read varint byte by byte
-  (let [varint-val
-        (loop [shift 0 value 0]
-          (let [b-str (read-bytes stream 1)]
-            (when (and b-str (= (count b-str) 1))
-              (let [b (char-code (nth b-str 0))]
-                (let [value-next (bit-or value (bit-shift-left (bit-and b 0x7F) shift))]
-                  (if (zero? (bit-and b 0x80))
+  "Read one complete frame from a stream (with read-bytes!), or from conn
+  with read!, a fn like read-bytes!.
+  Waits until a whole frame has arrived (frames may come in pieces).
+  Returns {:msg-type t :payload map}, or nil on EOF, a corrupt frame, or one
+  longer than MAX-FRAME-BYTES."
+  ([stream] (read-frame read-bytes! stream))
+  ([read! conn]
+  (let [one (b/alloc 1)
+        n   (loop [shift 0 value 0]
+              (b/clear! one)
+              (when (and (< shift 28) (-read-fully! read! conn one))
+                (let [byte       (b/u8 one 0)
+                      value-next (bit-or value (bit-shift-left (bit-and byte 0x7F) shift))]
+                  (if (zero? (bit-and byte 0x80))
                     value-next
-                    (recur (+ shift 7) value-next)))))))]
-    (when varint-val
-      ;; Read msg-type byte + payload
-      (let [frame-body (read-bytes stream varint-val)]
-        (when (and frame-body (= (count frame-body) varint-val))
-          (let [msg-type (char-code (nth frame-body 0))
-                edn-str  (subs frame-body 1 varint-val)]
-            {:msg-type msg-type
-             :payload  (read-string edn-str)}))))))
+                    (recur (+ shift 7) value-next)))))]
+    (when (and n (pos? n) (<= n MAX-FRAME-BYTES))
+      (let [body (b/alloc n)]
+        (when (-read-fully! read! conn body)
+          (-decode-body body 0 n)))))))

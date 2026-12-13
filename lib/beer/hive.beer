@@ -110,8 +110,9 @@
     (try
       (require 'beer.hive.node)
       (catch e
-        (throw (ex-info (str "beer.hive: remote actors need beer.tcp and beer.crypto, "
-                             "which this build may lack: " (:message e))
+        (throw (ex-info (str "beer.hive: remote actors need beer.crypto (and beer.tcp "
+                             "unless start-node! gets a :transport), which this build "
+                             "may lack: " (:message e))
                         {:cause e})))))
   (if (nil? @beer.hive.node/*dispatch-fn*)
     (reset! beer.hive.node/*dispatch-fn* -local-dispatch!))
@@ -220,7 +221,8 @@
 
 (defn start-node!
   "Start the cluster node listener on the given port.
-  config: {:host str :port int :secret str}
+  config: {:host str :port int :secret str}, plus :transport to carry the
+  traffic over something other than host TCP (see beer.hive.node)
   Returns the node-id string."
   ([config]        (-node!) (beer.hive.node/start! config))
   ([config node-id] (-node!) (beer.hive.node/start! config node-id)))

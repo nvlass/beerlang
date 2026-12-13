@@ -1,0 +1,59 @@
+;; beer.hive over a custom transport: an in-memory one built on channels, no
+;; sockets. The script plays the remote peer by hand (handshake, ask), once
+;; with the node accepting and once with it connecting out. Prints
+;; [inbound-ok hmac-ok outbound-ok :stopped].
+(require '[beer.hive :as hive] '[beer.hive.wire :as wire] '[beer.digest :as digest] '[beer.bytes :as b])
+;; In-memory transport: listeners and connections are channels of ByteBuffer chunks
+(def listeners (atom {}))
+(defn mem-read! [conn buf]
+  (let [chunk (or @(:pending conn) (<! (:in conn)))]
+    (when chunk
+      (let [n (min (b/remaining buf) (b/remaining chunk))]
+        (b/copy! buf (b/position buf) chunk (b/position chunk) n)
+        (b/position! buf (+ (b/position buf) n))
+        (b/position! chunk (+ (b/position chunk) n))
+        (reset! (:pending conn) (if (pos? (b/remaining chunk)) chunk nil))
+        n))))
+(def mem
+  {:listen  (fn [port] (let [c (chan 16)] (swap! listeners assoc port c) {:accepts c}))
+   :accept  (fn [l] (<! (:accepts l)))
+   :connect (fn [host port]
+              (let [a (chan 256) z (chan 256)]
+                (>! (get @listeners port) {:in z :out a :pending (atom nil)})
+                {:in a :out z :pending (atom nil)}))
+   :read!   mem-read!
+   :write!  (fn [conn buf] (>! (:out conn) (b/slice buf (b/position buf) (b/remaining buf)))
+                           (b/position! buf (b/limit buf)))
+   :close   (fn [x] (if (:accepts x) (close! (:accepts x)) (do (close! (:out x)) (close! (:in x)))))})
+(defn rd [c] (wire/read-frame mem-read! c))
+(defn wr [c t p] ((:write! mem) c (wire/encode-frame t p)))
+(defn next-send [c] (loop [] (let [f (rd c)] (if (or (nil? f) (= (:msg-type f) wire/MSG-SEND)) f (recur)))))
+
+(hive/start-node! {:host "mem" :port 1 :secret "s" :transport mem} "A")
+(hive/spawn-actor (fn [st msg] {:reply [:echo msg] :state st}) nil {:name :echo})
+
+;; A peer connects in: handshake by hand, then ask the echo actor
+(def c ((:connect mem) "mem" 1))
+(wr c wire/MSG-HELLO {:node-id "P" :host "mem" :port 2 :version "0.1" :caps [:edn]})
+(def nonce (:nonce (:payload (rd c))))
+(wr c wire/MSG-CHALLENGE-REPLY {:node-id "P" :hmac (digest/hmac-sha256 "s" nonce)})
+(def welcome (rd c))
+(wr c wire/MSG-SEND {:to "echo" :msg 42 :reply-to {:node "P" :actor "r1"}})
+(def inbound-ok (and (= (:node-id (:payload welcome)) "A")
+                     (= (:payload (next-send c)) {:to "r1" :msg [:echo 42] :reply-to nil})))
+
+;; The node connects out to a peer we listen as
+(def l ((:listen mem) 3))
+(def connecting (spawn (fn [] (hive/connect-node! "Q" "mem" 3))))
+(def s ((:accept mem) l))
+(def hello (:payload (rd s)))
+(wr s wire/MSG-CHALLENGE {:nonce "n0nce"})
+(def reply (:payload (rd s)))
+(def hmac-ok (= (:hmac reply) (digest/hmac-sha256 "s" "n0nce")))
+(wr s wire/MSG-WELCOME {:node-id "Q" :serializer :edn :members []})
+(await connecting)
+(wr s wire/MSG-SEND {:to "echo" :msg "λ" :reply-to {:node "Q" :actor "r2"}})
+(def outbound-ok (and (= (:node-id hello) "A")
+                      (= (:payload (next-send s)) {:to "r2" :msg [:echo "λ"] :reply-to nil})))
+(hive/stop-node!)
+(println [inbound-ok hmac-ok outbound-ok :stopped])

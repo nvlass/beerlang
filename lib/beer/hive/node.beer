@@ -13,13 +13,27 @@
   Remote PID format:
     {:node \"node-uuid\" :actor \"actor-name\"}
 
+  Transport: by default nodes talk over host TCP (beer.tcp streams). Pass
+  {:transport t} to start! to use something else, e.g. an OS's own network
+  stack. t is a map of fns:
+    :listen  (fn [port])          a listener
+    :accept  (fn [listener])      the next connection; nil once the
+                                  listener is closed
+    :connect (fn [host port])     a connection (throws on failure)
+    :read!   (fn [conn buf])      like read-bytes!: up to (remaining buf)
+                                  bytes into ByteBuffer buf, the count, nil
+                                  at end of input; waits for some bytes
+    :write!  (fn [conn buf])      send all of buf (position to limit); a
+                                  frame is one call, and concurrent calls
+                                  must not interleave their bytes
+    :close   (fn [conn-or-listener]) close; wakes a blocked :read!/:accept
+
   Usage:
     (node/start! {:host \"0.0.0.0\" :port 7723 :secret \"my-secret\"})
     (node/connect! \"peer-uuid\" \"10.0.0.2\" 7723)
     (node/remote-send! {:node \"peer-uuid\" :actor \"worker\"} msg)
     (node/stop!)"
-  (:require [beer.tcp        :as tcp]
-            [beer.hive.wire  :as wire]
+  (:require [beer.hive.wire  :as wire]
             [beer.digest     :as digest]))
 
 ;; ============================================================
@@ -53,6 +67,36 @@
 (defn -secret  [] (:secret  @*config*))
 
 ;; ============================================================
+;; Transport
+;; ============================================================
+
+(defn tcp-transport
+  "The default transport: host TCP sockets as streams (needs beer.tcp)."
+  []
+  (require 'beer.tcp)
+  {:listen  (fn [port] (beer.tcp/listen port))
+   :accept  (fn [l] (beer.tcp/accept l))
+   :connect (fn [host port] (beer.tcp/connect host port))
+   :read!   read-bytes!
+   :write!  (fn [c buf] (write-bytes c buf) (flush c))
+   :close   close})
+
+(defn -transport [] (:transport @*config*))
+
+(defn -send!
+  "Write one frame to conn."
+  [conn msg-type payload]
+  ((:write! (-transport)) conn (wire/encode-frame msg-type payload)))
+
+(defn -recv
+  "Read one frame from conn, or nil at end of input."
+  [conn]
+  (wire/read-frame (:read! (-transport)) conn))
+
+(defn -close [x]
+  (try ((:close (-transport)) x) (catch e nil)))
+
+;; ============================================================
 ;; Handshake — outbound (we connect to a peer)
 ;; ============================================================
 
@@ -62,22 +106,22 @@
   [stream]
   (let [cfg @*config*]
     ;; Send HELLO
-    (wire/write-frame stream wire/MSG-HELLO
+    (-send! stream wire/MSG-HELLO
                       {:node-id (:node-id cfg)
                        :host    (:host cfg)
                        :port    (:port cfg)
                        :version "0.1"
                        :caps    [:edn]})
     ;; Receive CHALLENGE
-    (let [frame (wire/read-frame stream)]
+    (let [frame (-recv stream)]
       (when (and frame (= (:msg-type frame) wire/MSG-CHALLENGE))
         (let [nonce (:nonce (:payload frame))
               mac   (digest/hmac-sha256 (-secret) nonce)]
           ;; Send CHALLENGE-REPLY
-          (wire/write-frame stream wire/MSG-CHALLENGE-REPLY
+          (-send! stream wire/MSG-CHALLENGE-REPLY
                             {:node-id (:node-id cfg) :hmac mac})
           ;; Receive WELCOME or REJECT
-          (let [resp (wire/read-frame stream)]
+          (let [resp (-recv stream)]
             (when (and resp (= (:msg-type resp) wire/MSG-WELCOME))
               (:node-id (:payload resp)))))))))
 
@@ -90,13 +134,13 @@
   Returns the remote node-id on success, nil on failure."
   [stream]
   ;; Receive HELLO
-  (let [frame (wire/read-frame stream)]
+  (let [frame (-recv stream)]
     (when (and frame (= (:msg-type frame) wire/MSG-HELLO))
       (let [nonce (digest/random-hex 32)]
         ;; Send CHALLENGE
-        (wire/write-frame stream wire/MSG-CHALLENGE {:nonce nonce})
+        (-send! stream wire/MSG-CHALLENGE {:nonce nonce})
         ;; Receive CHALLENGE-REPLY
-        (let [reply-frame (wire/read-frame stream)]
+        (let [reply-frame (-recv stream)]
           (when (and reply-frame
                      (= (:msg-type reply-frame) wire/MSG-CHALLENGE-REPLY))
             (let [reply     (:payload reply-frame)
@@ -106,13 +150,13 @@
               (if (digest/constant-time-eq? their-mac our-mac)
                 (do
                   ;; WELCOME with current membership snapshot
-                  (wire/write-frame stream wire/MSG-WELCOME
+                  (-send! stream wire/MSG-WELCOME
                                     {:node-id    (-node-id)
                                      :serializer :edn
                                      :members    (vec (vals @*members*))})
                   remote-id)
                 (do
-                  (wire/write-frame stream wire/MSG-REJECT {:reason :bad-hmac})
+                  (-send! stream wire/MSG-REJECT {:reason :bad-hmac})
                   nil)))))))))
 
 ;; ============================================================
@@ -156,7 +200,7 @@
 
     ;; Heartbeat: respond to PING with PONG
     (= msg-type wire/MSG-PING)
-    (try (wire/write-frame stream wire/MSG-PONG {}) (catch e nil))
+    (try (-send! stream wire/MSG-PONG {}) (catch e nil))
 
     ;; PONG received — heartbeat task consumes these via a channel;
     ;; nothing to do here (heartbeat task reads frames directly)
@@ -179,7 +223,7 @@
   [stream remote-node-id]
   (loop []
     (when @*running*
-      (let [frame (wire/read-frame stream)]
+      (let [frame (-recv stream)]
         (when frame
           (-handle-frame! (:msg-type frame) (:payload frame) remote-node-id stream)
           (recur)))))
@@ -198,7 +242,7 @@
       (sleep PING-INTERVAL-MS)
       (when @*running*
         (let [ok (try
-                   (wire/write-frame stream wire/MSG-PING {})
+                   (-send! stream wire/MSG-PING {})
                    true
                    (catch e false))]
           (when ok (recur)))))))
@@ -229,7 +273,7 @@
   (let [member (get @*members* node-id)]
     (when member
       (try
-        (let [stream    (tcp/connect (:host member) (:port member))
+        (let [stream    ((:connect (-transport)) (:host member) (:port member))
               remote-id (-handshake-client! stream)]
           (when remote-id
             (-start-connection! stream node-id)
@@ -277,7 +321,7 @@
   [listen-stream]
   (loop []
     (when @*running*
-      (let [client (tcp/accept listen-stream)]
+      (let [client ((:accept (-transport)) listen-stream)]
         (when client
           (spawn (fn []
                    (let [remote-id (-handshake-server! client)]
@@ -301,9 +345,11 @@
    (when @*running*
      (throw {:type :already-running
              :message "hive node is already running; call stop! first"}))
-   (reset! *config*  (assoc config :node-id node-id))
+   (reset! *config*  (assoc config
+                            :node-id node-id
+                            :transport (or (:transport config) (tcp-transport))))
    (reset! *running* true)
-   (let [listen-stream (tcp/listen (:port config))]
+   (let [listen-stream ((:listen (-transport)) (:port config))]
      (reset! *listen-stream* listen-stream)
      (spawn (fn [] (-accept-loop! listen-stream))))
    node-id))
@@ -325,14 +371,14 @@
   (reset! *running* false)
   ;; Close the listen socket — wakes the accept-loop task so it can exit
   (when @*listen-stream*
-    (try (close @*listen-stream*) (catch e nil))
+    (-close @*listen-stream*)
     (reset! *listen-stream* nil))
   ;; Send BYE and close each connection — wakes any blocked reader tasks
   (doseq [conn-id (keys @*connections*)]
     (let [stream (get @*connections* conn-id)]
       (try
-        (wire/write-frame stream wire/MSG-BYE {})
-        (close stream)
+        (-send! stream wire/MSG-BYE {})
+        (-close stream)
         (catch e nil))))
   (reset! *connections* {})
   (reset! *members*     {})
@@ -370,7 +416,7 @@
   [remote-pid msg]
   (let [stream (-get-or-connect! (:node remote-pid))]
     (when stream
-      (wire/write-frame stream wire/MSG-SEND
+      (-send! stream wire/MSG-SEND
                         {:to      (:actor remote-pid)
                          :msg     msg
                          :reply-to nil})))
@@ -386,7 +432,7 @@
     (when stream
       ;; Register pending reply channel
       (swap! *reply-channels* assoc reply-id reply-ch)
-      (wire/write-frame stream wire/MSG-SEND
+      (-send! stream wire/MSG-SEND
                         {:to       (:actor remote-pid)
                          :msg      msg
                          :reply-to {:node  (-node-id)

@@ -281,6 +281,21 @@ Value stream_read_bytes(Value stream, size_t n) {
     return total == 0 ? string_from_cstr("") : result;
 }
 
+ssize_t stream_read_raw(Value stream, uint8_t* dst, size_t n) {
+    Stream* s = (Stream*)untag_pointer(stream);
+    if (s->closed || !s->readable || n == 0) return 0;
+    if (s->read_pos >= s->read_len) {
+        ssize_t rc = stream_refill(s);
+        if (rc == STREAM_WOULDBLOCK) return STREAM_WOULDBLOCK;
+        if (rc <= 0) return 0;
+    }
+    size_t avail = s->read_len - s->read_pos;
+    size_t take = avail < n ? avail : n;
+    memcpy(dst, s->read_buf + s->read_pos, take);
+    s->read_pos += take;
+    return (ssize_t)take;
+}
+
 Value stream_read_bytes_nb(Value stream, size_t n, bool* would_block) {
     *would_block = false;
     Stream* s = (Stream*)untag_pointer(stream);

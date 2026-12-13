@@ -12,6 +12,7 @@
 #include <time.h>
 #include <sys/types.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <netdb.h>
 #include "vm.h"
@@ -95,6 +96,13 @@ static Value native_tcp_listen(VM* vm, int argc, Value* argv) {
 }
 
 /* (tcp-accept listen-stream) — accept a connection, returns client stream */
+/* Streams buffer writes and send on flush, so a flush means "send now":
+ * Nagle's algorithm would only delay small frames behind delayed ACKs. */
+static void set_nodelay(int fd) {
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+}
+
 static Value native_tcp_accept(VM* vm, int argc, Value* argv) {
     if (argc != 1) {
         vm_error(vm, "tcp/accept: requires 1 argument (listen-stream)");
@@ -129,6 +137,7 @@ static Value native_tcp_accept(VM* vm, int argc, Value* argv) {
     int fl = fcntl(client_fd, F_GETFL);
     if (fl >= 0) fcntl(client_fd, F_SETFL, fl | O_NONBLOCK);
 
+    set_nodelay(client_fd);
     Value v = stream_from_fd(client_fd, true, true, true, STREAM_SOCKET);
     Stream* cs = (Stream*)untag_pointer(v);
     cs->nonblocking = true;
@@ -162,6 +171,7 @@ static Value connect_result(VM* vm, int fd) {
         return VALUE_NIL;
     }
     /* Socket is connected; keep non-blocking */
+    set_nodelay(fd);
     Value v = stream_from_fd(fd, true, true, true, STREAM_SOCKET);
     Stream* s = (Stream*)untag_pointer(v);
     s->nonblocking = true;

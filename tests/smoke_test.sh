@@ -1095,6 +1095,40 @@ check_tar_natives() {
 }
 check_tar_natives
 
+# --- beer.tar: binary contents, archives as bytes, spit of a ByteBuffer ---
+tar_bin_dir=$(mktemp -d /tmp/beer_tarbin_XXXXXX)
+TAR_BIN_PRELUDE="(require '[beer.tar :as tar] '[beer.bytes :as b])
+(def blob (b/alloc 600))
+(b/u8! blob 1 7) (b/u8! blob 599 255)
+(defn same? [x y] (and (= (b/capacity x) (b/capacity y))
+                       (every? (fn [i] (= (b/u8 x i) (b/u8 y i))) (range (b/capacity x)))))
+(def p \"$tar_bin_dir/t.tar\")"
+check_script "$TAR_BIN_PRELUDE
+(tar/create p {\"blob.bin\" blob \"a.txt\" \"hi\"})
+(println (sort (map (fn [e] [(:name e) (:size e)]) (tar/list p))))" \
+    '([a.txt 2] [blob.bin 600])' 'tar/create keeps zero bytes (entry size)'
+check_script "$TAR_BIN_PRELUDE
+(tar/create p {\"blob.bin\" blob})
+(println (same? blob (tar/read-entry-bytes p \"blob.bin\")))" \
+    'true' 'tar/read-entry-bytes round-trips binary contents'
+check_script "$TAR_BIN_PRELUDE
+(tar/create p {\"blob.bin\" blob})
+(println (try (tar/read-entry p \"blob.bin\") (catch e :not-text)))" \
+    ':not-text' 'tar/read-entry throws on non-UTF-8 contents'
+check_script "$TAR_BIN_PRELUDE
+(spit p (tar/bytes {\"blob.bin\" blob \"deep/dir/a.txt\" \"hello\"}))
+(println :written)" ':written' 'spit writes a tar/bytes ByteBuffer'
+tar_bin_out=$( (cd "$tar_bin_dir" && tar xf t.tar && wc -c < blob.bin | tr -d ' ' && od -An -tu1 -j599 blob.bin | tr -d ' ' && cat deep/dir/a.txt) 2>&1 | xargs)
+if [ "$tar_bin_out" = "600 255 hello" ]; then PASS=$((PASS + 1)); else
+    echo "FAIL: system tar reads tar/bytes output => '$tar_bin_out' (expected '600 255 hello')"; FAIL=$((FAIL + 1)); fi
+check_script "$TAR_BIN_PRELUDE
+(def written (atom nil))
+(binding [*fs* {:read (fn [path] nil)
+                :write! (fn [path s append?] (reset! written [path (b/capacity s)]))}]
+  (tar/create \"virtual.tar\" {\"a.txt\" \"hi\"}))
+(println @written)" '[virtual.tar 2048]' 'tar/create goes through *fs*'
+rm -rf "$tar_bin_dir"
+
 # --- Async I/O (reactor) ---
 # File read from spawned task (non-blocking path)
 echo "async io test data" > /tmp/beer_async_test.txt
@@ -1865,6 +1899,35 @@ check_multi '(require (quote beer.hive.wire) :as (quote wire))
 
 check_multi '(require (quote beer.hive.wire) :as (quote wire))
 (= (:msg-type (wire/decode-frame (wire/encode-frame wire/MSG-BYE {}) 0)) wire/MSG-BYE)' 'true' "frame encode/decode MSG-BYE"
+
+check_multi '(require (quote beer.hive.wire) :as (quote wire))
+(def payload {:to "worker" :msg (apply str (repeat 300 "x"))})
+(= (:payload (wire/decode-frame (wire/encode-frame wire/MSG-SEND payload) 0)) payload)' 'true' "frame over 128 bytes (2-byte length prefix)"
+
+check_multi '(require (quote beer.hive.wire) :as (quote wire))
+(def payload {:msg "καλημέρα, Grüße — λ"})
+(= (:payload (wire/decode-frame (wire/encode-frame wire/MSG-SEND payload) 0)) payload)' 'true' "frame with a non-ASCII payload"
+
+check_multi '(require (quote beer.hive.wire) :as (quote wire))
+(def f (wire/encode-frame wire/MSG-SEND {:msg "ab"}))
+(def cut (beer.bytes/slice f 0 (dec (beer.bytes/capacity f))))
+[(nil? (wire/decode-frame cut 0)) (:next-offset (wire/decode-frame f 0)) (beer.bytes/capacity f)]' '[true 13 13]' "decode-frame: incomplete frame is nil"
+
+check_script '(require (quote [beer.hive.wire :as wire]) (quote [beer.tcp :as tcp]) (quote [beer.bytes :as b]))
+(def server (tcp/listen 17851))
+(def got (spawn (fn [] (let [c (tcp/accept server)] [(wire/read-frame c) (wire/read-frame c) (wire/read-frame c)]))))
+(def f (wire/encode-frame wire/MSG-SEND {:msg (apply str (repeat 200 "é"))}))
+(def c (tcp/connect "127.0.0.1" 17851))
+(def half (quot (b/capacity f) 2))
+(write-bytes c (b/slice f 0 1)) (flush c) (sleep 30)
+(write-bytes c (b/slice f 1 (dec half))) (flush c) (sleep 30)
+(write-bytes c (b/slice f half (- (b/capacity f) half))) (flush c)
+(wire/write-frame c wire/MSG-BYE {})
+(close c)
+(def r (await got))
+(println [(= (:payload (first r)) {:msg (apply str (repeat 200 "é"))}) (:msg-type (second r)) (nth r 2)])' '[true 255 nil]' "read-frame: frame in pieces, MSG-BYE, then EOF"
+
+check_script "$(cat tests/hive/mem_transport.beer)" '[true true true :stopped]' "hive over a custom (in-memory) transport"
 
 # --- Two-node loopback (two separate beerlang processes) ---
 # Server runs setup forms, then blocks on (<! (chan 1)) to keep the scheduler alive.

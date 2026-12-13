@@ -3750,6 +3750,32 @@ static Value native_read_bytes(VM* vm, int argc, Value* argv) {
     return stream_read_bytes(s, (size_t)n);
 }
 
+/* read-bytes!: (read-bytes! stream buf) — read up to (remaining buf) bytes into
+ * buf at its position and advance the position (NIO-style, the counterpart of
+ * write-bytes). Returns the count as soon as some bytes arrive (parks until
+ * then), 0 if buf has no room, nil at end of input. */
+static Value native_read_bytes_bang(VM* vm, int argc, Value* argv) {
+    if (argc != 2 || !is_stream(argv[0]) || !is_bytebuffer(argv[1])) {
+        vm_error(vm, "read-bytes!: requires a stream and a bytebuffer");
+        return VALUE_NIL;
+    }
+    Value buf = argv[1];
+    size_t pos = bytebuffer_position(buf), lim = bytebuffer_limit(buf);
+    if (pos >= lim) return make_fixnum(0);
+    Stream* st = (Stream*)untag_pointer(argv[0]);
+    bool can_park = st->nonblocking && scheduler_can_park(vm);
+    if (can_park) read_resume(vm);
+    ssize_t n = stream_read_raw(argv[0], bytebuffer_data(buf) + pos, lim - pos);
+    if (n == STREAM_WOULDBLOCK) {
+        if (can_park) { read_wait(vm, st, "read-bytes!"); return VALUE_NIL; }
+        n = 0;   /* can't park here: report end of input rather than spin */
+    }
+    vm->read_deadline = 0;
+    if (n <= 0) return VALUE_NIL;
+    bytebuffer_set_position(buf, pos + (size_t)n);
+    return make_fixnum(n);
+}
+
 /* write: (write stream s) */
 static Value native_write_stream(VM* vm, int argc, Value* argv) {
     if (argc != 2) {
@@ -3836,8 +3862,8 @@ static Value native_spit(VM* vm, int argc, Value* argv) {
         vm_error(vm, "spit: requires 2 to 4 arguments");
         return VALUE_NIL;
     }
-    if (!is_string(argv[0]) || !is_string(argv[1])) {
-        vm_error(vm, "spit: path and content must be strings");
+    if (!is_string(argv[0]) || !(is_string(argv[1]) || is_bytebuffer(argv[1]))) {
+        vm_error(vm, "spit: path must be a string, content a string or ByteBuffer");
         return VALUE_NIL;
     }
     bool append = false;
@@ -3849,10 +3875,11 @@ static Value native_spit(VM* vm, int argc, Value* argv) {
             append = true;
         }
     }
-    int ret = stream_spit(string_cstr(argv[0]),
-                          string_cstr(argv[1]),
-                          string_byte_length(argv[1]),
-                          append);
+    int ret = is_bytebuffer(argv[1])
+        ? stream_spit(string_cstr(argv[0]), (const char*)bytebuffer_data(argv[1]),
+                      bytebuffer_capacity(argv[1]), append)
+        : stream_spit(string_cstr(argv[0]), string_cstr(argv[1]),
+                      string_byte_length(argv[1]), append);
     if (ret != 0) {
         char buf[512];
         snprintf(buf, sizeof(buf), "spit: failed to write '%s': %s", string_cstr(argv[0]), strerror(errno));
@@ -3896,6 +3923,7 @@ void core_register_streams(void) {
     register_native(core_ns, "close", native_close);
     register_native(core_ns, "read-line", native_read_line);
     register_native(core_ns, "read-bytes", native_read_bytes);
+    register_native(core_ns, "read-bytes!", native_read_bytes_bang);
     register_native(core_ns, "set-read-timeout!", native_set_read_timeout);
     register_native(core_ns, "write", native_write_stream);
     register_native(core_ns, "write-bytes", native_write_bytes);
@@ -4030,71 +4058,90 @@ static Value native_tar_list(VM* vm, int argc, Value* argv) {
     return result;
 }
 
-/* (tar/read-entry path entry-name) => string contents */
-static Value native_tar_read_entry(VM* vm, int argc, Value* argv) {
+/* (tar/read-entry path name) => string; (tar/read-entry-bytes path name) => ByteBuffer */
+static Value tar_read_entry(VM* vm, int argc, Value* argv, bool as_bytes) {
+    const char* who = as_bytes ? "tar/read-entry-bytes" : "tar/read-entry";
+    char msg[160];
     if (argc != 2 || !is_string(argv[0]) || !is_string(argv[1])) {
-        vm_error(vm, "tar/read-entry: requires 2 string arguments (path name)");
+        snprintf(msg, sizeof(msg), "%s: requires 2 string arguments (path name)", who);
+        vm_error(vm, msg);
         return VALUE_NIL;
     }
-    char* contents = tar_read_file(string_cstr(argv[0]), string_cstr(argv[1]));
+    size_t len = 0;
+    char* contents = tar_read_file(string_cstr(argv[0]), string_cstr(argv[1]), &len);
     if (!contents) {
-        vm_error(vm, "tar/read-entry: entry not found in tar");
+        snprintf(msg, sizeof(msg), "%s: entry not found in tar", who);
+        vm_error(vm, msg);
         return VALUE_NIL;
     }
-    Value result = string_from_cstr(contents);
+    Value result = as_bytes ? bytebuffer_from_buffer(contents, len)
+                            : string_from_buffer(contents, len);
     free(contents);
+    if (is_nil(result)) {
+        vm_error(vm, "tar/read-entry: entry is not UTF-8 text (use tar/read-entry-bytes)");
+        return VALUE_NIL;
+    }
     return result;
 }
 
-/* (tar/create path file-map) => nil, creates tar file
-   file-map: {"rel/path" "contents" ...} */
-static Value native_tar_create(VM* vm, int argc, Value* argv) {
-    if (argc != 2 || !is_string(argv[0])) {
-        vm_error(vm, "tar/create: requires path (string) and file-map (map)");
+static Value native_tar_read_entry(VM* vm, int argc, Value* argv) {
+    return tar_read_entry(vm, argc, argv, false);
+}
+
+static Value native_tar_read_entry_bytes(VM* vm, int argc, Value* argv) {
+    return tar_read_entry(vm, argc, argv, true);
+}
+
+/* (tar/bytes file-map) => the archive as a ByteBuffer
+   file-map: {"rel/path" contents ...}, contents a string or ByteBuffer */
+static Value native_tar_bytes(VM* vm, int argc, Value* argv) {
+    if (argc != 1 || !is_pointer(argv[0]) || object_type(argv[0]) != TYPE_HASHMAP) {
+        vm_error(vm, "tar/bytes: requires a map of entry name to contents");
         return VALUE_NIL;
     }
-    if (!is_pointer(argv[1]) || object_type(argv[1]) != TYPE_HASHMAP) {
-        vm_error(vm, "tar/create: second argument must be a map");
-        return VALUE_NIL;
-    }
-    Value keys = hashmap_keys(argv[1]);
+    Value keys = hashmap_keys(argv[0]);
     size_t n = vector_length(keys);
-    const char** names = xmalloc(n * sizeof(char*));
-    const char** contents = xmalloc(n * sizeof(char*));
-    /* We need to hold string Values alive */
-    Value* val_refs = xmalloc(n * sizeof(Value));
+    const char** names = xmalloc((n ? n : 1) * sizeof(char*));
+    const char** contents = xmalloc((n ? n : 1) * sizeof(char*));
+    size_t* lens = xmalloc((n ? n : 1) * sizeof(size_t));
 
     for (size_t i = 0; i < n; i++) {
         Value k = vector_get(keys, i);
-        Value v = hashmap_get(argv[1], k);
-        if (!is_string(k) || !is_string(v)) {
-            free(names); free(contents); free(val_refs);
+        Value v = hashmap_get(argv[0], k);   /* borrowed: the map holds it */
+        if (!is_string(k) || !(is_string(v) || is_bytebuffer(v))) {
+            free(names); free(contents); free(lens);
             object_release(keys);
-            vm_error(vm, "tar/create: all keys and values must be strings");
+            vm_error(vm, "tar/bytes: names must be strings, contents strings or ByteBuffers");
             return VALUE_NIL;
         }
         names[i] = string_cstr(k);
-        contents[i] = string_cstr(v);
-        val_refs[i] = v;
+        if (is_bytebuffer(v)) {
+            contents[i] = (const char*)bytebuffer_data(v);
+            lens[i] = bytebuffer_capacity(v);
+        } else {
+            contents[i] = string_cstr(v);
+            lens[i] = string_byte_length(v);
+        }
     }
 
-    int rc = tar_create(string_cstr(argv[0]), names, contents, (int)n);
-    free(names);
-    free(contents);
-    free(val_refs);
+    size_t len = 0;
+    char* archive = tar_build(names, contents, lens, (int)n, &len);
+    free(names); free(contents); free(lens);
     object_release(keys);
-
-    if (rc != 0) {
-        vm_error(vm, "tar/create: failed to create tar file");
+    if (!archive) {
+        vm_error(vm, "tar/bytes: an entry name is too long for ustar");
         return VALUE_NIL;
     }
-    return VALUE_NIL;
+    Value result = bytebuffer_from_buffer(archive, len);
+    free(archive);
+    return result;
 }
 
 static const NativeDoc tar_docs[] = {
     { "tar-list", "([path])", "The entries of the tar file at path: a vector of {:name :size :offset} maps." },
-    { "tar-read-entry", "([path name])", "The contents of entry name in the tar file at path, as a string. Throws if there is no such entry." },
-    { "tar-create", "([path files])", "Writes a tar file at path from a map of entry name to contents string." },
+    { "tar-read-entry", "([path name])", "The contents of entry name in the tar file at path, as a string. Throws if there is no such entry or it isn't UTF-8 text." },
+    { "tar-read-entry-bytes", "([path name])", "The contents of entry name in the tar file at path, as a ByteBuffer. Throws if there is no such entry." },
+    { "tar-bytes", "([files])", "A tar archive, as a ByteBuffer, from a map of entry name to contents (a string, or a ByteBuffer: all of it)." },
 };
 
 void core_register_tar(void) {
@@ -4103,7 +4150,8 @@ void core_register_tar(void) {
     if (!tar_ns) return;
     register_native(tar_ns, "tar-list", native_tar_list);
     register_native(tar_ns, "tar-read-entry", native_tar_read_entry);
-    register_native(tar_ns, "tar-create", native_tar_create);
+    register_native(tar_ns, "tar-read-entry-bytes", native_tar_read_entry_bytes);
+    register_native(tar_ns, "tar-bytes", native_tar_bytes);
 }
 
 /* (sleep ms) — suspend current task for ms milliseconds */

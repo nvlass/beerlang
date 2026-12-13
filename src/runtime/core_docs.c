@@ -113,6 +113,7 @@ static const NativeDoc core_docs[] = {
     { "close", "([stream])", "Closes the stream." },
     { "read-line", "([] [stream])", "The next line from stream (default *in*) without its newline, or nil at end of input." },
     { "read-bytes", "([stream n])", "Up to n bytes from stream as a string; \"\" at end of input." },
+    { "read-bytes!", "([stream buf])", "Reads up to (remaining buf) bytes into ByteBuffer buf at its position and advances it; waits until some bytes arrive. Returns the count (0 if buf has no room), or nil at end of input. The binary counterpart of read-bytes." },
     { "write", "([stream s])", "Writes the string s to stream." },
     { "write-bytes", "([stream buf])", "Writes the bytes of a beer.bytes buffer from its position to its limit, advances the position to the limit, returns the count." },
     { "flush", "([stream])", "Writes out stream's buffered output." },

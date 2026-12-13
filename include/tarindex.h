@@ -36,11 +36,16 @@ char* tar_index_read_entry(const TarEntry* entry);
 /* List all .beer entries in a single tar file. Returns count, fills entries. */
 int tar_list_entries(const char* tar_path, TarEntry** out_entries);
 
-/* Read a named file from a tar. Returns malloc'd NUL-terminated buffer. */
-char* tar_read_file(const char* tar_path, const char* name);
+/* Read a named file from a tar. Returns a malloc'd buffer (NUL-terminated
+ * for convenience; contents may hold zero bytes) and sets *out_len to its
+ * size when out_len isn't NULL. NULL if there is no such entry. */
+char* tar_read_file(const char* tar_path, const char* name, size_t* out_len);
 
-/* Create a tar file from name/content pairs. Returns 0 on success. */
-int tar_create(const char* tar_path, const char** names, const char** contents, int count);
+/* Build a ustar archive in memory from name/content pairs (contents[i] is
+ * lens[i] bytes, zero bytes allowed). Returns a malloc'd buffer and sets
+ * *out_len, or NULL if a name doesn't fit the ustar name/prefix fields. */
+char* tar_build(const char** names, const char** contents, const size_t* lens,
+                int count, size_t* out_len);
 
 /* Global tar index, initialized at startup */
 extern TarIndex global_tar_index;

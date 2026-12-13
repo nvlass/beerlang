@@ -296,11 +296,13 @@ Strings also work as sequences with `first`, `rest`, `nth`, `count`, `empty?`, a
 | `open` | Open file stream | `(open "f.txt" :read)` |
 | `close` | Close stream | `(close s)` |
 | `read-line` | Read line from stream or stdin | `(read-line)` |
-| `read-bytes` | Read n bytes from stream | `(read-bytes s 1024)` |
+| `read-bytes` | Read up to n bytes from stream, as a string (text) | `(read-bytes s 1024)` |
+| `read-bytes!` | Read up to `(remaining buf)` bytes into a ByteBuffer at its position; returns the count, `nil` at end of input. Returns as soon as some bytes arrive, so loop for an exact amount | `(read-bytes! s buf)` |
+| `write-bytes` | Write a ByteBuffer from position to limit; advances the position | `(write-bytes s buf)` |
 | `write` | Write string to stream | `(write *out* "hi")` |
 | `flush` | Flush stream buffer | `(flush *out*)` |
 | `slurp` | Read entire file as string | `(slurp "f.txt")` |
-| `spit` | Write string to file | `(spit "f.txt" "data")` |
+| `spit` | Write a string, or a ByteBuffer (all of it), to a file | `(spit "f.txt" "data")` |
 
 `spit` supports `:append true`: `(spit "f.txt" "more" :append true)`
 
@@ -314,7 +316,7 @@ installs a map:
 ```clojure
 (def beer.core/*fs*
   {:read   (fn [path] ...)            ; contents as a string, or nil if unreadable
-   :write! (fn [path s append?] ...)})
+   :write! (fn [path s append?] ...)}) ; s: a string, or a ByteBuffer from spit
 ```
 
 `require` still falls back to the `BEERPATH` tar index when no
@@ -411,8 +413,10 @@ Require with `(require 'beer.tar :as 'tar)`.
 | Function | Description | Example |
 |----------|-------------|---------|
 | `tar/list` | List entries in a tar file | `(tar/list "lib.tar")` → `[{:name "a.beer" :size 42 :offset 512} ...]` |
-| `tar/read-entry` | Read a file from a tar | `(tar/read-entry "lib.tar" "a.beer")` → `"(ns ...)"` |
-| `tar/create` | Create a tar from a map | `(tar/create "out.tar" {"a.txt" "contents"})` |
+| `tar/read-entry` | Read a file from a tar as a string (throws if it isn't UTF-8 text) | `(tar/read-entry "lib.tar" "a.beer")` → `"(ns ...)"` |
+| `tar/read-entry-bytes` | Read a file from a tar as a ByteBuffer | `(tar/read-entry-bytes "app.tar" "logo.png")` |
+| `tar/bytes` | A tar archive as a ByteBuffer, from a map of name to contents (strings or ByteBuffers) | `(tar/bytes {"a.txt" "hi" "logo.png" png-buf})` |
+| `tar/create` | Write a tar from a map: `tar/bytes` + `spit`, so it goes through `*fs*` | `(tar/create "out.tar" {"a.txt" "contents"})` |
 
 ### Shell Execution (beer.shell)
 
@@ -662,7 +666,7 @@ Content-Length, 304 no body; `Expect: 100-continue` gets an interim
 conflicting `Content-Length`, whitespace before a header colon, or obs-fold
 → 400; non-HTTP/1.x → 505. Request bodies must be UTF-8 (strings are UTF-8).
 
-Streams: `(set-read-timeout! stream ms)` makes `read-line` / `read-bytes`
+Streams: `(set-read-timeout! stream ms)` makes `read-line` / `read-bytes` / `read-bytes!`
 on a socket throw `"... timed out after N ms"` (catchable) if no data
 arrives in time; `0`/`nil` disables it.
 
@@ -680,6 +684,27 @@ Require with `(require 'beer.hive :as 'hive)`.
 | `hive/supervisor` | Create supervisor for child actors | `(hive/supervisor :one-for-one [...])` |
 
 Actor handlers receive `(state msg)` and return `{:state new-state}` (or `{:state s :reply val}` for `ask`). Pass `{:name :some-name}` in opts to register.
+
+#### Distributed nodes
+
+| Function | Description | Example |
+|----------|-------------|---------|
+| `hive/start-node!` | Start this process's node (one per process); optional node id | `(hive/start-node! {:host "0.0.0.0" :port 7723 :secret "s"} "n1")` |
+| `hive/connect-node!` | Connect to a peer and keep the connection up (heartbeats, reconnect) | `(hive/connect-node! "n2" "10.0.0.2" 7723)` |
+| `hive/stop-node!` | Say goodbye to peers and stop | `(hive/stop-node!)` |
+| `hive/monitor` / `hive/demonitor` | A channel that gets `{:type :down :node id}` if a remote actor's node goes away | `(hive/monitor {:node "n2" :actor "echo"})` |
+
+A remote pid is `{:node "n2" :actor "echo"}` (a registered name);
+`hive/send` and `hive/ask` take it like a local pid. Nodes authenticate with
+an HMAC challenge on the shared secret; traffic isn't encrypted. Frames are
+a varint length, a type byte and the EDN payload, at most 16 MiB.
+
+By default nodes use host TCP (`beer.tcp`). `:transport` in the
+`start-node!` config carries the traffic over anything else, such as an
+OS's own network stack: a map of `:listen`, `:accept`, `:connect`,
+`:read!` (like `read-bytes!`), `:write!` (a whole frame per call) and
+`:close`, documented in `beer.hive.node`.
+`tests/hive/mem_transport.beer` is a complete in-memory example.
 
 ---
 

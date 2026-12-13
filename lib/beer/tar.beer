@@ -5,9 +5,17 @@
 ;; (tar/list path) => vector of entry maps [{:name "foo" :size 123 :offset 512} ...]
 (def list tar-list)
 
-;; (tar/read-entry path name) => string contents
+;; (tar/read-entry path name) => string contents (throws if not UTF-8 text)
 (def read-entry tar-read-entry)
 
-;; (tar/create path file-map) => nil, creates tar file
-;; file-map: {"rel/path" "contents" ...}
-(def create tar-create)
+;; (tar/read-entry-bytes path name) => ByteBuffer contents
+(def read-entry-bytes tar-read-entry-bytes)
+
+;; (tar/bytes file-map) => the archive as a ByteBuffer
+;; file-map: {"rel/path" contents ...}, contents a string or ByteBuffer
+(def bytes tar-bytes)
+
+(defn create
+  "Writes a tar archive at path from a map of entry name to contents (a string or ByteBuffer). Goes through *fs* when set, like spit."
+  [path files]
+  (spit path (tar-bytes files)))
